@@ -3,7 +3,7 @@
 // so the tests check the words.
 
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import type { PairedDevice } from "./device-registry.js";
+import { isLinkKey, type PairedDevice } from "./device-registry.js";
 import { isN0RelayUrl, keyPrefix, type LinkPeer, type LinkStateRead } from "./link.js";
 import type { PairClaimState, PairOfferState } from "./pair-offer.js";
 import { err, ok, type Result } from "./result.js";
@@ -254,3 +254,68 @@ export const NO_TERMINAL_LINES: readonly string[] = [
   "To pair one, use Pair a device in Kleio on an admin device, which asks you,",
   "or run kleio-host pair in a terminal.",
 ];
+
+/** `pair --admin --for-key <key> --json`: a code for one device's link key, as one JSON line. */
+export interface PairForKeyArgs {
+  readonly admin: boolean;
+  readonly forKey: string;
+}
+
+/**
+ * `pair`'s arguments when they ask for a code for one device (`--for-key`),
+ * which then prints one JSON line (`--json`) and asks nothing. The two come
+ * together. Null when neither is given: `pair` runs in the terminal as ever.
+ */
+export function pairForKeyArgs(args: readonly string[]): Result<PairForKeyArgs, string> | null {
+  const at = args.indexOf("--for-key");
+  const json = args.includes("--json");
+  if (at === -1 && !json) return null;
+  if (at === -1) return err("--json goes with --for-key <link key>.");
+  if (!json) return err("--for-key goes with --json.");
+  const key = args[at + 1];
+  if (key === undefined || !isLinkKey(key)) {
+    return err("--for-key needs a device's link key: 64 lowercase hex characters.");
+  }
+  return ok({ admin: args.includes("--admin"), forKey: key });
+}
+
+/**
+ * The JSON line `pair --for-key <key> --json` prints, from POST
+ * /kleio/pair/offer's answer: `{"ticket","expiresAt"}`, or `{"ticketError"}`
+ * while the link can't pair yet. The ticket carries the code: whoever reads
+ * this line keeps it to itself. An error when the host refused, or didn't
+ * make the code for `forKey` (a host older than this command ignores it).
+ */
+export function pairForKeyLine(
+  forKey: string,
+  answer: { readonly status: number; readonly body: unknown },
+): Result<string, string> {
+  if (answer.status !== 200 || typeof answer.body !== "object" || answer.body === null) {
+    const error =
+      typeof answer.body === "object" && answer.body !== null
+        ? (answer.body as { readonly error?: unknown }).error
+        : undefined;
+    const why =
+      answer.status === 200
+        ? "an answer that isn't JSON"
+        : `HTTP ${answer.status}${typeof error === "string" ? ` (${error})` : ""}`;
+    return err(`pair failed: ${why}`);
+  }
+  const b = answer.body as {
+    readonly expiresAt?: unknown;
+    readonly forKey?: unknown;
+    readonly ticket?: unknown;
+    readonly ticketError?: unknown;
+  };
+  if (b.forKey !== forKey) {
+    return err(
+      "the running host didn't make the code for that key: it's older than this command. Restart it, then pair again.",
+    );
+  }
+  if (typeof b.ticket === "string" && typeof b.expiresAt === "number") {
+    return ok(JSON.stringify({ ticket: b.ticket, expiresAt: b.expiresAt }));
+  }
+  return ok(
+    JSON.stringify({ ticketError: typeof b.ticketError === "string" ? b.ticketError : "unknown" }),
+  );
+}

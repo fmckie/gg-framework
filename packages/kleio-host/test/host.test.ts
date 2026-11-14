@@ -611,6 +611,54 @@ describe("host: pairing", () => {
     expect(state.body).toMatchObject({ active: true, attemptsRemaining: 5, claim: null });
   });
 
+  it("a code for one device's key needs an admin, and a bad key gets a 400", async () => {
+    const admin = await pairAdmin();
+    const phone = await registry.mint("Phone");
+    if (!phone.ok) throw new Error("mint failed");
+    const KEY = `5e1fac${"d".repeat(58)}`;
+    const offer = (headers: Record<string, string>, body: unknown) =>
+      call("POST", "/kleio/pair/offer", { headers, body });
+    expect((await offer({}, { admin: true, forKey: KEY })).status).toBe(401);
+    expect(
+      await offer({ [DEVICE_TOKEN_HEADER]: phone.value.token }, { admin: true, forKey: KEY }),
+    ).toMatchObject({ status: 403, body: { error: "forbidden" } });
+    const asAdmin = { [DEVICE_TOKEN_HEADER]: admin.token };
+    for (const forKey of [
+      null,
+      5,
+      "",
+      [KEY],
+      KEY.toUpperCase(),
+      KEY.slice(1),
+      `${KEY}0`,
+      "g".repeat(64),
+    ]) {
+      expect(await offer(asAdmin, { admin: true, forKey }), JSON.stringify(forKey)).toMatchObject({
+        status: 400,
+        body: { error: "bad_request" },
+      });
+    }
+    // None of those made a code.
+    const state = await call("GET", "/kleio/pair", { headers: asAdmin });
+    expect(state.body).toMatchObject({ active: false });
+
+    // An admin's is made for that key, and says so; off the link it's no use.
+    const made = await offer(asAdmin, { admin: true, forKey: KEY });
+    expect(made).toMatchObject({ status: 200, body: { admin: true, forKey: KEY } });
+    const redeem = await call("POST", "/kleio/pair/redeem", {
+      body: { code: made.body.code, redemptionNonce: newRedemptionNonce(), label: "Laptop" },
+    });
+    expect(redeem).toMatchObject({ status: 401, body: { ok: false, error: "unauthorized" } });
+    expect(
+      registry
+        .list()
+        .map((d) => d.label)
+        .sort(),
+    ).toEqual(["Bootstrap admin", "Phone"]);
+    // A plain offer is for no key.
+    expect((await offer(asAdmin, { admin: true })).body).toMatchObject({ forKey: null });
+  });
+
   it("off the link, a code pairs at once: no device waits, and decide says so (409)", async () => {
     const admin = await pairAdmin();
     const asAdmin = { [DEVICE_TOKEN_HEADER]: admin.token };
@@ -682,6 +730,8 @@ describe("host: SSE replay", () => {
     expect(firstSix.map(([id]) => id)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(firstSix[0]![1]).toMatchObject({ type: "ready" });
     expect(b.slice(0, 6)).toEqual(firstSix);
+    // Two clients subscribing at once share one upstream, so no frame is recorded twice.
+    expect(sidecar.seen.filter((r) => r.url === "/events?session=s1")).toHaveLength(1);
 
     // Client A lost the connection after id 3; more frames flow meanwhile.
     // Wait for the host to notice both closes so nothing else lands in a/b.
