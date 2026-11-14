@@ -9,6 +9,15 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("./LazyRemoteHostModal", () => ({
   RemoteHostModal: () => <div role="dialog" aria-label="Pair" />,
 }));
+vi.mock("./LazyWhereKleioLives", () => ({
+  WhereKleioLives: ({ onAlreadyHaveHost }: { onAlreadyHaveHost: () => void }) => (
+    <section aria-label="Where Kleio lives">
+      <button type="button" onClick={onAlreadyHaveHost}>
+        I already have a host
+      </button>
+    </section>
+  ),
+}));
 const invokeMock = vi.mocked(invoke);
 
 const ACTIVE = {
@@ -75,6 +84,7 @@ afterEach(() => {
   cleanup();
   invokeMock.mockReset();
   localStorage.clear();
+  document.documentElement.classList.remove("platform-macos", "platform-ios");
 });
 
 describe("KleioGate", () => {
@@ -189,5 +199,107 @@ describe("KleioGate over Kleio's link", () => {
     expect(probes()).toBe(before);
     fireEvent.click(screen.getByRole("button", { name: "Pair again" }));
     expect(screen.getByRole("dialog", { name: "Pair" })).toBeDefined();
+  });
+});
+
+describe("KleioGate on a Mac", () => {
+  /** As `answer`, with the update check answering too. */
+  function answerMac(status: unknown, health: () => Promise<unknown>): void {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "kleio_remote_status") return status;
+      if (cmd === "kleio_api") return health();
+      if (cmd === "kleio_host_update") return "upToDate";
+      throw new Error(`unexpected ${cmd}`);
+    });
+  }
+  const updates = (): number =>
+    invokeMock.mock.calls.filter(([cmd]) => cmd === "kleio_host_update").length;
+
+  it("asks where Kleio should live when it isn't paired", async () => {
+    document.documentElement.classList.add("platform-macos");
+    answerMac({ active: null, paired: null }, async () => ({ status: 200 }));
+    render(
+      <KleioGate>
+        <p>the app</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByRole("region", { name: "Where Kleio lives" })).toBeDefined();
+    expect(screen.queryByText("Connect to your host")).toBeNull();
+    expect(screen.queryByText("the app")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "I already have a host" }));
+    expect(screen.getByRole("dialog", { name: "Pair" })).toBeDefined();
+    expect(updates()).toBe(0);
+  });
+
+  it("never asks on the iPhone, which keeps the connect screen", async () => {
+    document.documentElement.classList.add("platform-ios");
+    answerMac({ active: null, paired: null }, async () => ({ status: 200 }));
+    render(
+      <KleioGate>
+        <p>the app</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByText("Connect to your host")).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Where Kleio lives" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Pair with your host" })).toBeDefined();
+  });
+
+  it("keeps Finish connecting for a pairing that isn't switched on yet", async () => {
+    document.documentElement.classList.add("platform-macos");
+    answerMac({ active: null, paired: { ...ACTIVE, pairedAt: "x" } }, async () => ({
+      status: 200,
+    }));
+    render(
+      <KleioGate>
+        <p>the app</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByText("Connect to your host")).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Where Kleio lives" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Finish connecting" }));
+    expect(screen.getByRole("dialog", { name: "Pair" })).toBeDefined();
+  });
+
+  it("checks for a host update once, after the host answers", async () => {
+    document.documentElement.classList.add("platform-macos");
+    let up = false;
+    answerMac({ active: ACTIVE, paired: null }, async () => {
+      if (!up) throw new Error("offline");
+      return { status: 200 };
+    });
+    const { rerender } = render(
+      <KleioGate>
+        <p>the app</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByText("Can't reach your host")).toBeDefined();
+    expect(updates()).toBe(0);
+    up = true;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getByText("the app")).toBeDefined());
+    await waitFor(() => expect(updates()).toBe(1));
+    rerender(
+      <KleioGate>
+        <p>the app again</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByText("the app again")).toBeDefined();
+    expect(updates()).toBe(1);
+  });
+
+  it("never checks for one off a Mac", async () => {
+    for (const platform of ["platform-ios", null]) {
+      if (platform) document.documentElement.classList.add(platform);
+      answerMac({ active: ACTIVE, paired: null }, async () => ({ status: 200 }));
+      render(
+        <KleioGate>
+          <p>the app</p>
+        </KleioGate>,
+      );
+      expect(await screen.findByText("the app")).toBeDefined();
+      cleanup();
+      document.documentElement.classList.remove("platform-ios");
+    }
+    expect(updates()).toBe(0);
   });
 });

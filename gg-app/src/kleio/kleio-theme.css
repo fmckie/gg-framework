@@ -5821,3 +5821,71 @@ html:root .app.app-session .chat-head-session {
   font-weight: 500;
   line-height: 1.5;
 }
+
+/* Where Kleio lives (WhereKleioLives.tsx): two choices, then setup's steps. */
+.kleio-where-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(420px, 100%);
+  margin: 4px 0 0;
+  padding: 0;
+  border: 0;
+  text-align: left;
+}
+.kleio-where-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+  background: rgb(255 255 255 / 0.05);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
+  cursor: pointer;
+}
+.kleio-where-option:has(input:checked) {
+  box-shadow: inset 0 0 0 1.5px var(--kleio-crimson-hi);
+}
+.kleio-where-option:has(input:focus-visible) {
+  outline: 2px solid var(--kleio-crimson-hi);
+  outline-offset: 2px;
+}
+.kleio-where-option input {
+  margin: 3px 0 0;
+  accent-color: var(--kleio-crimson-hi);
+}
+.kleio-where-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kleio-where-option-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.kleio-where-option-line {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.kleio-where-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, 100%);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+.kleio-where-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+  color: var(--text-muted);
+}
+.kleio-where-step[aria-current="step"] {
+  color: var(--text);
+}

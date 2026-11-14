@@ -693,6 +693,139 @@ describe("createPairOfferStore: a device over the link waits for an admin's Allo
   });
 });
 
+describe("createPairOfferStore: a code made for one device's key", () => {
+  /** The Mac app's own key, which it names when it pairs itself. */
+  const APP: RedeemVia = { linkKey: `5e1fac${"d".repeat(58)}` };
+  const OTHER: RedeemVia = { linkKey: "b".repeat(64) };
+
+  /** An admin offer for APP, on a clock the test moves, counting any hold for an Allow. */
+  function forApp(): {
+    store: PairOfferStore;
+    advance: (ms: number) => void;
+    code: string;
+    minted: { label: string | undefined; via: RedeemVia; allowedBy: string | null }[];
+    holds: () => number;
+    redeem: (via?: RedeemVia, nonce?: string) => Promise<PairRedeemOutcome>;
+  } {
+    const c = clock();
+    let holds = 0;
+    const store = createPairOfferStore({ now: c.now, hold: async () => void (holds += 1) });
+    const minted: { label: string | undefined; via: RedeemVia; allowedBy: string | null }[] = [];
+    const { code } = store.offer(
+      async (label, via, allowedBy) => {
+        minted.push({ label, via, allowedBy });
+        return payloadFor(label, minted.length);
+      },
+      { admin: true, forKey: { linkKey: APP.linkKey!, allowedBy: "Finn's Mac admin" } },
+    );
+    return {
+      store,
+      advance: c.advance,
+      code,
+      minted,
+      holds: () => holds,
+      redeem: (via = APP, nonce = NONCE) => store.redeem(code, nonce, "This Mac", via, true),
+    };
+  }
+
+  it("pairs the named key at once, as admin, allowed by who named it, with no claim left waiting", async () => {
+    const f = forApp();
+    const paired = await f.redeem();
+    expect(paired).toEqual({ ok: true, payload: payloadFor("This Mac", 1) });
+    expect(f.minted).toEqual([{ label: "This Mac", via: APP, allowedBy: "Finn's Mac admin" }]);
+    expect(f.holds()).toBe(0);
+    expect(f.store.peek()).toEqual({
+      active: true,
+      expiresAt: 1_000_000 + PAIR_OFFER_TTL_MS,
+      attemptsRemaining: PAIR_MAX_ATTEMPTS,
+      redeemed: true,
+      admin: true,
+      claim: null,
+    });
+    expect(f.store.decide(true, "Admin")).toEqual({ ok: false, reason: "none_waiting" });
+    // Its retry gets the same answer, and nothing more is made.
+    expect(await f.redeem()).toEqual(paired);
+    expect(f.minted).toHaveLength(1);
+  });
+
+  it("turns any other key away as claimed, at no try's cost, and it never pairs", async () => {
+    const f = forApp();
+    expect(await f.redeem(OTHER)).toEqual({ ok: false, reason: "claimed" });
+    expect(await f.redeem(OTHER, OTHER_NONCE)).toEqual({ ok: false, reason: "claimed" });
+    expect(f.store.peek()).toMatchObject({
+      attemptsRemaining: PAIR_MAX_ATTEMPTS,
+      redeemed: false,
+      claim: null,
+    });
+    expect(f.store.decide(true, "Admin")).toEqual({ ok: false, reason: "none_waiting" });
+    expect(f.minted).toHaveLength(0);
+    // The named key still pairs, and after that the other key is told it's used.
+    expect(await f.redeem()).toMatchObject({ ok: true });
+    expect(await f.redeem(OTHER)).toEqual({ ok: false, reason: "used" });
+    expect(f.minted.map((m) => m.via)).toEqual([APP]);
+  });
+
+  it("off the link, the code is no use: unauthorized, and nothing is made", async () => {
+    const f = forApp();
+    expect(await f.store.redeem(f.code, NONCE, "Laptop")).toEqual({
+      ok: false,
+      reason: "unauthorized",
+    });
+    expect(await f.store.redeem(f.code, NONCE, "Laptop", OFF_THE_LINK, true)).toEqual({
+      ok: false,
+      reason: "unauthorized",
+    });
+    expect(f.minted).toHaveLength(0);
+    expect(f.store.peek()).toMatchObject({ active: true, redeemed: false });
+    expect(await f.redeem()).toMatchObject({ ok: true });
+  });
+
+  it("a wrong code still costs a try, and an app too old to wait is still told to update", async () => {
+    const f = forApp();
+    const wrong = f.code === "ZZZZZZ" ? "YYYYYY" : "ZZZZZZ";
+    expect(await f.store.redeem(wrong, NONCE, "This Mac", APP, true)).toEqual({
+      ok: false,
+      reason: "unauthorized",
+    });
+    expect(f.store.peek().attemptsRemaining).toBe(PAIR_MAX_ATTEMPTS - 1);
+    expect(await f.store.redeem(f.code, NONCE, "This Mac", APP)).toEqual({
+      ok: false,
+      reason: "update_required",
+    });
+    expect(f.minted).toHaveLength(0);
+  });
+
+  it("runs out at the usual time", async () => {
+    const f = forApp();
+    f.advance(PAIR_OFFER_TTL_MS - 1);
+    expect(f.store.peek()).toMatchObject({ active: true });
+    f.advance(1);
+    expect(await f.redeem()).toEqual({ ok: false, reason: "expired" });
+    expect(f.store.peek().active).toBe(false);
+    expect(f.minted).toHaveLength(0);
+  });
+
+  it("a plain offer that replaces it works as before: anyone off the link, an Allow over it", async () => {
+    const f = forApp();
+    let mints = 0;
+    const plain = f.store.offer(async (label) => payloadFor(label, (mints += 1)), { admin: true });
+    expect(await f.redeem()).toEqual({ ok: false, reason: "replaced" });
+    // Over the link, the named key waits for an Allow like any other.
+    expect(await f.store.redeem(plain.code, NONCE, "This Mac", APP, true)).toMatchObject({
+      ok: false,
+      reason: "pending",
+    });
+    expect(f.store.peek().claim).toMatchObject({ allowed: false });
+    f.store.revoke();
+    const offLink = f.store.offer(async (label) => payloadFor(label, (mints += 1)));
+    expect(await f.store.redeem(offLink.code, NONCE, "Laptop")).toEqual({
+      ok: true,
+      payload: payloadFor("Laptop", 1),
+    });
+    expect(f.minted).toHaveLength(0);
+  });
+});
+
 describe("cleanLabel", () => {
   it("strips bidi overrides, zero-width and control characters, and collapses spaces", () => {
     expect(cleanLabel("Finn\u202E's\u200B iPhone\u2066")).toBe("Finn's iPhone");

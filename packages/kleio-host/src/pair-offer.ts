@@ -21,6 +21,11 @@
 // or the code running out while it waits retires the code as `denied`. Any
 // other device with the code is turned away as `claimed`, at no attempt's
 // cost. Off the link, a code pairs at once, as it always did.
+//
+// A code made for one device's link key (`forKey`) needs no Allow: an admin
+// named that device when making it. That key pairs at once; any other device
+// over the link is turned away as `claimed`, and off the link the code is no
+// use (`unauthorized`). The Mac app pairs itself with its own host this way.
 
 import { randomInt, timingSafeEqual } from "node:crypto";
 import {
@@ -140,6 +145,18 @@ export interface RedeemVia {
 /** A redemption on the host's own listener. */
 export const OFF_THE_LINK: RedeemVia = { linkKey: null };
 
+/** The one device a code is for: its link key, and the admin who named it. */
+export interface ForKey {
+  readonly linkKey: string;
+  readonly allowedBy: string;
+}
+
+export interface OfferOptions {
+  readonly admin?: boolean;
+  /** Only this device may use the code, over the link, with no Allow asked. */
+  readonly forKey?: ForKey;
+}
+
 /**
  * Called exactly once, on the first successful redemption. `allowedBy` names
  * the admin who allowed a device over the link; it's null off the link.
@@ -152,7 +169,7 @@ export type PayloadMinter = (
 
 export interface PairOfferStore {
   /** Mint a code, replacing (and invalidating) any live offer. */
-  offer(mint: PayloadMinter, options?: { readonly admin?: boolean }): PairOffer;
+  offer(mint: PayloadMinter, options?: OfferOptions): PairOffer;
   /**
    * Redeem `code`. A retry replays the payload only with the same nonce and
    * from the same place: a token bound to one link key is no use from
@@ -259,6 +276,8 @@ interface LiveOffer {
   readonly code: string;
   readonly mint: PayloadMinter;
   readonly admin: boolean;
+  /** The one device the code is for, if an admin named one. */
+  readonly forKey: ForKey | null;
   readonly expiresAt: number;
   attemptsRemaining: number;
   /** Set on first successful redemption; the offer then only serves retries. */
@@ -399,6 +418,7 @@ export function createPairOfferStore(deps: PairOfferStoreDeps = {}): PairOfferSt
         code,
         mint: mintPayload,
         admin: options.admin === true,
+        forKey: options.forKey ?? null,
         expiresAt: at + PAIR_OFFER_TTL_MS,
         attemptsRemaining: PAIR_MAX_ATTEMPTS,
         redeemed: null,
@@ -464,6 +484,14 @@ export function createPairOfferStore(deps: PairOfferStoreDeps = {}): PairOfferSt
         offer.attemptsRemaining -= 1;
         if (offer.attemptsRemaining <= 0) retireLive("locked", at);
         return { ok: false, reason: "unauthorized" };
+      }
+
+      // Correct code, made for one device: that device pairs at once, as the
+      // admin who named it allowed, and the code is no use to anyone else.
+      if (offer.forKey) {
+        if (via.linkKey === null) return { ok: false, reason: "unauthorized" };
+        if (via.linkKey !== offer.forKey.linkKey) return { ok: false, reason: "claimed" };
+        return mintFor(offer, cleaned, redemptionNonce, via, offer.forKey.allowedBy);
       }
 
       // Correct code. Once a device over the link has claimed it, it's that

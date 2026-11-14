@@ -12,6 +12,15 @@
 //!   `/kleio/health`, records the version in `host-code/current`, and removes
 //!   every copy but that one and the one before it. It reports each step to
 //!   the webview: copying, starting, checking.
+//! - `kleio_this_mac_pair`: pairs the app with that host, as admin. The app
+//!   makes its device key, and the host's own command (`pair --admin
+//!   --for-key <key> --json`, which reads the admin token itself) makes a code
+//!   only that key may use, with no Allow asked. The app then pairs as
+//!   `kleio_link_pair` does. The code, and the ticket that carries it, are
+//!   never logged.
+//! - `kleio_host_update`: once a launch, when the app carries a newer host
+//!   than the one it installed, installs it, unless a run is holding the host
+//!   awake: the installer restarts the engine, which would end that run.
 
 use std::ffi::OsString;
 use std::fs;
@@ -23,8 +32,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kleio_link::iroh::SecretKey;
+use kleio_link::ticket::Ticket;
 use tauri::ipc::JavaScriptChannelId;
 use tauri::{AppHandle, Manager};
+
+use super::store;
 
 /// The host's three ports, as `install-mini.sh` sets them: its API (and
 /// `/kleio/health`), site previews and the link listener.
@@ -120,9 +133,10 @@ pub fn checked_version(raw: &str) -> Result<String, String> {
     Ok(version.to_string())
 }
 
-/// The installer, exactly as it runs: `/bin/sh`, the script and the only
-/// variables it gets.
-#[derive(Debug, PartialEq, Eq)]
+/// A command from the host's code, exactly as it runs: the installer
+/// (`/bin/sh` and the script) or the host's own CLI, and the only variables
+/// it gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallCommand {
     pub program: PathBuf,
     pub args: Vec<OsString>,
@@ -384,10 +398,7 @@ pub fn to_remove(folders: &[String], current: &str, previous: Option<&str>) -> V
 /// only logged: the next move tries again.
 pub fn record_current(root: &Path, version: &str) -> io::Result<()> {
     let current = root.join("current");
-    let previous = fs::read_to_string(&current)
-        .ok()
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty());
+    let previous = read_current(root);
     let staged = root.join(".current.tmp");
     fs::write(&staged, format!("{version}\n"))?;
     fs::rename(&staged, &current)?;
@@ -406,6 +417,15 @@ pub fn record_current(root: &Path, version: &str) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The version `root/current` records: the host the app installed. None when
+/// it never installed one.
+fn read_current(root: &Path) -> Option<String> {
+    fs::read_to_string(root.join("current"))
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
 }
 
 /// The whole install after its checks: the installer, then the health wait.
@@ -465,6 +485,44 @@ fn app_contents(app: &AppHandle) -> Result<PathBuf, String> {
     }
 }
 
+/// The bundled host's version, from the app's `Contents`.
+fn bundled_version(contents: &Path) -> Result<String, String> {
+    checked_version(
+        &fs::read_to_string(contents.join("Resources/host/VERSION")).unwrap_or_default(),
+    )
+}
+
+/// Installs `version` from `contents`, waits for it to answer, then records
+/// it as `current`.
+async fn install_version(
+    home: &Path,
+    contents: &Path,
+    version: &str,
+    step: StepFn,
+) -> Result<(), String> {
+    let log = install_log(home);
+    if let Some(dir) = log.parent() {
+        fs::create_dir_all(dir).map_err(|e| {
+            format!(
+                "Kleio couldn't make the host's folder ({}): {e}",
+                dir.display()
+            )
+        })?;
+    }
+    log::info!("kleio-host-install: installing {version}");
+    install_with(
+        install_command(home, contents, version),
+        log,
+        step,
+        wait_healthy,
+    )
+    .await?;
+    record_current(&host_code_root(home), version)
+        .map_err(|e| format!("Kleio's host is running, but Kleio couldn't record it: {e}"))?;
+    log::info!("kleio-host-install: {version} answered");
+    Ok(())
+}
+
 /// What `kleio_host_install` ends with.
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -485,19 +543,8 @@ pub async fn kleio_host_install(
 ) -> Result<HostInstalled, String> {
     let _installing = Installing::take()?;
     let contents = app_contents(&app)?;
-    let version = checked_version(
-        &fs::read_to_string(contents.join("Resources/host/VERSION")).unwrap_or_default(),
-    )?;
+    let version = bundled_version(&contents)?;
     let home = crate::home_dir();
-    let log = install_log(&home);
-    if let Some(dir) = log.parent() {
-        fs::create_dir_all(dir).map_err(|e| {
-            format!(
-                "Kleio couldn't make the host's folder ({}): {e}",
-                dir.display()
-            )
-        })?;
-    }
     let steps = on_step.map(|id| id.channel_on::<_, InstallStep>(webview));
     let step: StepFn = Arc::new(move |step| {
         log::info!("kleio-host-install: {step:?}");
@@ -506,18 +553,324 @@ pub async fn kleio_host_install(
             let _ = steps.send(step);
         }
     });
-    log::info!("kleio-host-install: installing {version}");
-    install_with(
-        install_command(&home, &contents, &version),
-        log,
-        step,
-        wait_healthy,
-    )
-    .await?;
-    record_current(&host_code_root(&home), &version)
-        .map_err(|e| format!("Kleio's host is running, but Kleio couldn't record it: {e}"))?;
-    log::info!("kleio-host-install: {version} answered");
+    install_version(&home, &contents, &version, step).await?;
     Ok(HostInstalled { version })
+}
+
+// ── Pairing the app with this Mac's host ────────────────────────────────────
+
+/// How long the app waits for the host's link to reach a relay, so the host
+/// can make a code: pairing always goes through a relay.
+const PAIR_CODE_WAIT: Duration = Duration::from_secs(60);
+/// Between asks while the link isn't on a relay yet.
+const PAIR_CODE_PAUSE: Duration = Duration::from_secs(2);
+/// The longest one run of the host's `pair` command may take.
+const PAIR_COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// What setup says when the host's link never reached a relay.
+pub const OFFLINE: &str =
+    "Kleio needs the internet once to finish setting up. Connect this Mac, then try again.";
+
+/// The host's `pair` command for the app's key `key`, as it runs: the
+/// copied `ggnode` and `cli.js`, with only `HOME` and the system's `PATH`.
+/// The command reads the admin token itself; the app never touches it.
+pub fn pair_command(home: &Path, code: &Path, key: &str) -> InstallCommand {
+    InstallCommand {
+        program: code.join("bin/ggnode"),
+        args: vec![
+            code.join("dist/cli.js").into(),
+            "pair".into(),
+            "--admin".into(),
+            "--for-key".into(),
+            key.into(),
+            "--json".into(),
+        ],
+        env: vec![("HOME", home.into()), ("PATH", INSTALL_PATH.into())],
+    }
+}
+
+/// What the host's `pair --for-key --json` printed.
+#[derive(PartialEq, Eq)]
+pub enum PairLine {
+    /// The pairing ticket, which carries the code.
+    Ticket(String),
+    /// Why there's no ticket: `link_down` while the link isn't on a relay.
+    NoTicket(String),
+}
+
+impl std::fmt::Debug for PairLine {
+    // The ticket carries the code: not even a debug print shows it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ticket(_) => f.write_str("Ticket(…)"),
+            Self::NoTicket(why) => f.debug_tuple("NoTicket").field(why).finish(),
+        }
+    }
+}
+
+const BAD_PAIR_LINE: &str =
+    "This Mac's host answered in a way Kleio doesn't understand. Update Kleio, then try again.";
+
+/// The command's last line. An error never repeats what it printed, which
+/// may carry the code.
+pub fn parse_pair_line(stdout: &str) -> Result<PairLine, String> {
+    let line = stdout
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or_default();
+    let value: serde_json::Value =
+        serde_json::from_str(line).map_err(|_| BAD_PAIR_LINE.to_string())?;
+    if let (Some(ticket), true) = (value["ticket"].as_str(), value["expiresAt"].is_u64()) {
+        return Ok(PairLine::Ticket(ticket.to_string()));
+    }
+    match value["ticketError"].as_str() {
+        Some(why) => Ok(PairLine::NoTicket(why.to_string())),
+        None => Err(BAD_PAIR_LINE.to_string()),
+    }
+}
+
+/// `why`, if it's one plain word, as the host's reasons are; otherwise a
+/// stand-in, so nothing odd reaches the log.
+fn plain_reason(why: &str) -> &str {
+    let plain = !why.is_empty()
+        && why.len() <= 32
+        && why.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+    if plain {
+        why
+    } else {
+        "unknown"
+    }
+}
+
+/// What the log says about a line: never its ticket.
+pub fn pair_line_text(line: &PairLine) -> String {
+    match line {
+        PairLine::Ticket(_) => "the host made a pairing code for this Mac's key".to_string(),
+        PairLine::NoTicket(why) => format!(
+            "the host can't make a pairing code yet ({})",
+            plain_reason(why)
+        ),
+    }
+}
+
+/// The command's own words on stderr (its last line), or a plain failure.
+fn pair_failure(stderr: &str) -> String {
+    let said = stderr
+        .lines()
+        .map(|line| line.trim().trim_start_matches("kleio-host:").trim())
+        .rfind(|line| !line.is_empty())
+        .map(|line| line.chars().take(300).collect::<String>());
+    match said {
+        Some(said) => format!("Kleio couldn't get a pairing code from this Mac's host: {said}"),
+        None => "Kleio couldn't get a pairing code from this Mac's host.".to_string(),
+    }
+}
+
+/// Runs `command` for up to `limit`: its stdout when it succeeds. Its stdout
+/// may carry the code, so only its stderr goes into an error.
+fn run_pair_command(command: &InstallCommand, limit: Duration) -> Result<String, String> {
+    let mut child = command
+        .command()
+        .spawn()
+        .map_err(|e| format!("Kleio couldn't ask this Mac's host for a pairing code: {e}"))?;
+    let read_all = |pipe: Option<Box<dyn Read + Send>>| {
+        pipe.map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = pipe.read_to_end(&mut bytes);
+                String::from_utf8_lossy(&bytes).into_owned()
+            })
+        })
+    };
+    let stdout = read_all(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = read_all(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("This Mac's host didn't answer in time. Try again.".to_string());
+            }
+            Err(e) => return Err(format!("Kleio lost its ask to this Mac's host: {e}")),
+        }
+    };
+    let joined = |reader: Option<std::thread::JoinHandle<String>>| {
+        reader
+            .and_then(|reader| reader.join().ok())
+            .unwrap_or_default()
+    };
+    let (stdout, stderr) = (joined(stdout), joined(stderr));
+    if status.success() {
+        Ok(stdout)
+    } else {
+        Err(pair_failure(&stderr))
+    }
+}
+
+/// Asks (`ask`, the command's stdout) until the host gives a ticket, for up
+/// to `wait`, `pause` apart, while its link isn't on a relay yet: the ticket.
+/// Any other answer ends it at once.
+async fn ticket_until<A, F>(mut ask: A, wait: Duration, pause: Duration) -> Result<String, String>
+where
+    A: FnMut() -> F,
+    F: std::future::Future<Output = Result<String, String>>,
+{
+    let deadline = Instant::now() + wait;
+    loop {
+        let line = parse_pair_line(&ask().await?)?;
+        log::info!("kleio-this-mac: {}", pair_line_text(&line));
+        match line {
+            PairLine::Ticket(ticket) => return Ok(ticket),
+            PairLine::NoTicket(why) if why == "link_down" => {
+                if Instant::now() >= deadline {
+                    return Err(OFFLINE.to_string());
+                }
+                tokio::time::sleep(pause).await;
+            }
+            PairLine::NoTicket(why) => {
+                return Err(format!(
+                    "This Mac's host can't make a pairing code ({}). Its logs are in {}.",
+                    plain_reason(&why),
+                    install_log(&crate::home_dir())
+                        .parent()
+                        .map_or_else(String::new, |dir| dir.display().to_string())
+                ))
+            }
+        }
+    }
+}
+
+/// Pairs this app, as admin, with the host it installed on this Mac, with no
+/// Allow asked: the host makes a code only this app's new key may use. Then
+/// it saves and switches the pairing on, as `kleio_link_pair` does, so on a
+/// Mac the app relaunches to use it. The device is listed under the Mac's
+/// name. Pairing again (after setting up again) adds another admin device.
+#[tauri::command]
+pub async fn kleio_this_mac_pair(app: AppHandle) -> Result<store::HostRecord, String> {
+    let home = crate::home_dir();
+    let root = host_code_root(&home);
+    let version = read_current(&root)
+        .ok_or_else(|| "Set up Kleio on this Mac first.".to_string())
+        .and_then(|version| checked_version(&version))?;
+    let key = SecretKey::generate();
+    let command = pair_command(&home, &root.join(&version), &key.public().to_string());
+    let ask = || {
+        let command = command.clone();
+        async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                run_pair_command(&command, PAIR_COMMAND_TIMEOUT)
+            })
+            .await
+            .map_err(|e| format!("Kleio lost its ask to this Mac's host: {e}"))?
+        }
+    };
+    let ticket = ticket_until(ask, PAIR_CODE_WAIT, PAIR_CODE_PAUSE).await?;
+    let ticket: Ticket = ticket.parse().map_err(|_| BAD_PAIR_LINE.to_string())?;
+    let label = super::commands::label_or_default("");
+    log::info!("kleio-this-mac: pairing with this Mac's host as {label}");
+    super::link::pair_with_key(app, key, &ticket, &label, |stage| {
+        log::info!("kleio-this-mac: {}", stage.text());
+    })
+    .await
+}
+
+// ── Updating the host after an app update ───────────────────────────────────
+
+/// What `kleio_host_update` found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostUpdate {
+    /// The app never installed a host on this Mac.
+    NotInstalled,
+    /// The host it installed is the one it carries.
+    UpToDate,
+    /// A run holds the host awake, or Kleio couldn't ask: the next launch
+    /// tries again.
+    Waiting,
+    /// It installs the host it carries.
+    Update,
+}
+
+/// `current` (what `host-code/current` records), the app's `bundled`
+/// version and the host's `keepAwake` (None when it couldn't be asked) →
+/// what to do. Only a run holding the host awake waits: the installer
+/// restarts the engine, which would end it.
+pub fn needs_update(current: Option<&str>, bundled: &str, keep_awake: Option<&str>) -> HostUpdate {
+    match (current, keep_awake) {
+        (None, _) => HostUpdate::NotInstalled,
+        (Some(current), _) if current == bundled => HostUpdate::UpToDate,
+        (Some(_), None | Some("holding")) => HostUpdate::Waiting,
+        (Some(_), Some(_)) => HostUpdate::Update,
+    }
+}
+
+/// `GET /kleio/host`'s `keepAwake`, through the app's own pairing, when
+/// that's with this Mac's host (its node ID matches the host's `node-id`).
+/// None when it's with another host, or there's no answer.
+async fn this_mac_keep_awake(home: &Path) -> Option<String> {
+    let remote = super::remote()?;
+    let node = fs::read_to_string(host_state(home).join("node-id")).ok()?;
+    if node.trim() != remote.host {
+        log::info!("kleio-host-update: this app is paired with another host");
+        return None;
+    }
+    let answer = super::commands::api_client(remote)
+        .ok()?
+        .get(format!("{}/kleio/host", remote.base))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?;
+    if !answer.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = answer.json().await.ok()?;
+    body["keepAwake"].as_str().map(str::to_string)
+}
+
+/// Once a launch, once the app reaches its host: installs the host the app
+/// carries if it's newer than the one the app installed on this Mac, unless
+/// a run is going on there. Nothing when the app never installed one.
+#[tauri::command]
+pub async fn kleio_host_update(app: AppHandle) -> Result<HostUpdate, String> {
+    let home = crate::home_dir();
+    let current = read_current(&host_code_root(&home));
+    if current.is_none() {
+        return Ok(HostUpdate::NotInstalled);
+    }
+    let contents = app_contents(&app)?;
+    let bundled = bundled_version(&contents)?;
+    let keep_awake = if current.as_deref() == Some(bundled.as_str()) {
+        None
+    } else {
+        this_mac_keep_awake(&home).await
+    };
+    let update = needs_update(current.as_deref(), &bundled, keep_awake.as_deref());
+    log::info!(
+        "kleio-host-update: {update:?} (installed {}, carried {bundled})",
+        current.as_deref().unwrap_or("none")
+    );
+    if update != HostUpdate::Update {
+        return Ok(update);
+    }
+    let _installing = Installing::take()?;
+    let step: StepFn = Arc::new(|step| log::info!("kleio-host-update: {step:?}"));
+    install_version(&home, &contents, &bundled, step).await?;
+    Ok(HostUpdate::Update)
 }
 
 #[cfg(test)]
@@ -833,6 +1186,235 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["2", "3", "current"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A ticket as the host's line carries it: what the test checks never leaks.
+    const TICKET: &str = "kleio1:ABCDEF:secret-ticket-text";
+
+    #[test]
+    fn the_pair_command_is_the_hosts_own_cli_with_only_home_and_path() {
+        let home = Path::new("/Users/finn");
+        let code = Path::new("/Users/finn/Library/Application Support/Kleio/host-code/2.2.0+abc");
+        let key = "5e1fac".to_string() + &"d".repeat(58);
+
+        assert_eq!(
+            pair_command(home, code, &key),
+            InstallCommand {
+                program: code.join("bin/ggnode"),
+                args: vec![
+                    code.join("dist/cli.js").into(),
+                    "pair".into(),
+                    "--admin".into(),
+                    "--for-key".into(),
+                    key.clone().into(),
+                    "--json".into(),
+                ],
+                env: vec![
+                    ("HOME", "/Users/finn".into()),
+                    ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn the_hosts_line_is_a_ticket_or_why_not() {
+        assert_eq!(
+            parse_pair_line(&format!(
+                "{{\"ticket\":\"{TICKET}\",\"expiresAt\":1700000300000}}\n"
+            )),
+            Ok(PairLine::Ticket(TICKET.into()))
+        );
+        assert_eq!(
+            parse_pair_line("{\"ticketError\":\"link_down\"}\n"),
+            Ok(PairLine::NoTicket("link_down".into()))
+        );
+        // The last line is the answer.
+        assert_eq!(
+            parse_pair_line("2026-11-13T00:00:00Z something\n{\"ticketError\":\"config\"}\n\n"),
+            Ok(PairLine::NoTicket("config".into()))
+        );
+    }
+
+    #[test]
+    fn rubbish_is_an_error_that_never_repeats_it() {
+        for rubbish in [
+            "",
+            "\n",
+            "hello",
+            &format!("Pair code: {TICKET}"),
+            "{}",
+            "[]",
+            "{\"ticket\":5,\"expiresAt\":1}",
+            &format!("{{\"ticket\":\"{TICKET}\"}}"),
+            &format!("{{\"ticket\":\"{TICKET}\",\"expiresAt\":\"soon\"}}"),
+        ] {
+            let error = parse_pair_line(rubbish).unwrap_err();
+            assert_eq!(error, BAD_PAIR_LINE, "{rubbish:?}");
+            assert!(!error.contains("ABCDEF"));
+        }
+    }
+
+    #[test]
+    fn the_log_never_shows_the_ticket_or_its_code() {
+        let line = PairLine::Ticket(TICKET.into());
+        for text in [pair_line_text(&line), format!("{line:?}")] {
+            assert!(!text.contains("ABCDEF"), "{text}");
+            assert!(!text.contains("secret-ticket-text"), "{text}");
+        }
+        assert_eq!(
+            pair_line_text(&PairLine::NoTicket("link_down".into())),
+            "the host can't make a pairing code yet (link_down)"
+        );
+        // A reason that isn't one plain word isn't logged as it came.
+        assert_eq!(
+            pair_line_text(&PairLine::NoTicket(format!("x {TICKET}"))),
+            "the host can't make a pairing code yet (unknown)"
+        );
+    }
+
+    #[test]
+    fn a_failed_command_gives_its_own_words_and_never_its_output() {
+        assert_eq!(
+            pair_failure("kleio-host: pair failed: HTTP 403 (forbidden)\n"),
+            "Kleio couldn't get a pairing code from this Mac's host: pair failed: HTTP 403 (forbidden)"
+        );
+        assert_eq!(
+            pair_failure(""),
+            "Kleio couldn't get a pairing code from this Mac's host."
+        );
+        let dir = temp_dir("pair-fails");
+        let command = fake_installer(
+            &dir,
+            &format!("echo '{{\"ticket\":\"{TICKET}\",\"expiresAt\":1}}'\necho 'kleio-host: no' >&2\nexit 1\n"),
+        );
+        let error = run_pair_command(&command, Duration::from_secs(10)).unwrap_err();
+        assert_eq!(
+            error,
+            "Kleio couldn't get a pairing code from this Mac's host: no"
+        );
+        let ok = fake_installer(&dir, "echo '{\"ticketError\":\"link_down\"}'\n");
+        assert_eq!(
+            run_pair_command(&ok, Duration::from_secs(10)),
+            Ok("{\"ticketError\":\"link_down\"}\n".to_string())
+        );
+        let slow = fake_installer(&dir, "sleep 5\n");
+        assert_eq!(
+            run_pair_command(&slow, Duration::from_millis(200)),
+            Err("This Mac's host didn't answer in time. Try again.".to_string())
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn it_asks_again_while_the_link_isnt_on_a_relay_then_takes_the_ticket() {
+        let asked = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&asked);
+        let ask = move || {
+            let counted = Arc::clone(&counted);
+            async move {
+                let mut n = counted.lock().unwrap();
+                *n += 1;
+                Ok(if *n < 3 {
+                    "{\"ticketError\":\"link_down\"}".to_string()
+                } else {
+                    format!("{{\"ticket\":\"{TICKET}\",\"expiresAt\":1}}")
+                })
+            }
+        };
+        let ticket = tauri::async_runtime::block_on(ticket_until(
+            ask,
+            Duration::from_secs(10),
+            Duration::from_millis(1),
+        ));
+        assert_eq!(ticket, Ok(TICKET.to_string()));
+        assert_eq!(*asked.lock().unwrap(), 3);
+    }
+
+    #[test]
+    fn a_link_that_never_reaches_a_relay_says_kleio_needs_the_internet() {
+        let ask = || async { Ok("{\"ticketError\":\"link_down\"}".to_string()) };
+        let ticket = tauri::async_runtime::block_on(ticket_until(
+            ask,
+            Duration::from_millis(20),
+            Duration::from_millis(5),
+        ));
+        assert_eq!(ticket, Err(OFFLINE.to_string()));
+    }
+
+    #[test]
+    fn any_other_answer_ends_the_asking_at_once() {
+        let asked = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&asked);
+        let ask = move || {
+            *counted.lock().unwrap() += 1;
+            async { Ok("{\"ticketError\":\"config\"}".to_string()) }
+        };
+        let ticket = tauri::async_runtime::block_on(ticket_until(
+            ask,
+            Duration::from_secs(10),
+            Duration::from_millis(1),
+        ));
+        assert!(ticket
+            .unwrap_err()
+            .starts_with("This Mac's host can't make a pairing code (config)."));
+        assert_eq!(*asked.lock().unwrap(), 1);
+        let failed = tauri::async_runtime::block_on(ticket_until(
+            || async { Err("Kleio couldn't get a pairing code from this Mac's host.".to_string()) },
+            Duration::from_secs(10),
+            Duration::from_millis(1),
+        ));
+        assert_eq!(
+            failed,
+            Err("Kleio couldn't get a pairing code from this Mac's host.".to_string())
+        );
+    }
+
+    #[test]
+    fn an_update_needs_a_host_the_app_installed_a_new_version_and_no_run_holding() {
+        let new = "2.3.0+bbbbbbbb";
+        let old = "2.2.0+aaaaaaaa";
+        // No record: the app never installed a host here.
+        assert_eq!(
+            needs_update(None, new, Some("idle")),
+            HostUpdate::NotInstalled
+        );
+        assert_eq!(needs_update(None, new, None), HostUpdate::NotInstalled);
+        // The same version, whatever runs.
+        assert_eq!(
+            needs_update(Some(new), new, Some("holding")),
+            HostUpdate::UpToDate
+        );
+        assert_eq!(needs_update(Some(new), new, None), HostUpdate::UpToDate);
+        // A run holding the host awake, or no answer: next launch.
+        assert_eq!(
+            needs_update(Some(old), new, Some("holding")),
+            HostUpdate::Waiting
+        );
+        assert_eq!(needs_update(Some(old), new, None), HostUpdate::Waiting);
+        // An update to do.
+        for keep_awake in ["idle", "off", "unavailable"] {
+            assert_eq!(
+                needs_update(Some(old), new, Some(keep_awake)),
+                HostUpdate::Update,
+                "{keep_awake}"
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&HostUpdate::NotInstalled).unwrap(),
+            "\"notInstalled\""
+        );
+    }
+
+    #[test]
+    fn the_recorded_version_is_read_back_trimmed() {
+        let root = temp_dir("read-current");
+        assert_eq!(read_current(&root), None);
+        fs::write(root.join("current"), "\n").unwrap();
+        assert_eq!(read_current(&root), None);
+        record_current(&root, "2.2.0+aaaaaaaa").unwrap();
+        assert_eq!(read_current(&root), Some("2.2.0+aaaaaaaa".to_string()));
         fs::remove_dir_all(root).unwrap();
     }
 }

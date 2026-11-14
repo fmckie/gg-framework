@@ -14,6 +14,8 @@ import {
   MIN_KEY_PREFIX,
   NO_TERMINAL_LINES,
   noTicketText,
+  pairForKeyArgs,
+  pairForKeyLine,
   pairWatch,
   revokeTarget,
   stillAsks,
@@ -322,5 +324,86 @@ describe("pair's question", () => {
   it("without a terminal, says how to pair over the link from an admin device", () => {
     expect(NO_TERMINAL_LINES.join(" ")).toContain("Pair a device in Kleio on an admin device");
     expect(NO_TERMINAL_LINES.join(" ")).toContain("kleio-host pair in a terminal");
+  });
+});
+
+describe("pair --for-key --json", () => {
+  const KEY = `5e1fac${"d".repeat(58)}`;
+
+  it("takes --for-key and --json together, with a link key; neither leaves pair as it was", () => {
+    expect(pairForKeyArgs([])).toBeNull();
+    expect(pairForKeyArgs(["--admin"])).toBeNull();
+    expect(pairForKeyArgs(["--admin", "--for-key", KEY, "--json"])).toEqual({
+      ok: true,
+      value: { admin: true, forKey: KEY },
+    });
+    expect(pairForKeyArgs(["--json", "--for-key", KEY])).toEqual({
+      ok: true,
+      value: { admin: false, forKey: KEY },
+    });
+    for (const args of [
+      ["--json"],
+      ["--admin", "--for-key", KEY],
+      ["--for-key", "--json"],
+      ["--json", "--for-key"],
+      ["--for-key", KEY.toUpperCase(), "--json"],
+      ["--for-key", KEY.slice(2), "--json"],
+    ]) {
+      expect(pairForKeyArgs(args), args.join(" ")).toMatchObject({ ok: false });
+    }
+  });
+
+  it("prints the ticket and when it runs out, and nothing else: not the code", () => {
+    const body = {
+      code: "ABCDEF",
+      display: "ABC-DEF",
+      expiresAt: 1_700_000_300_000,
+      admin: true,
+      forKey: KEY,
+      ticket: "kleio1qqqq",
+      ticketError: null,
+    };
+    const line = pairForKeyLine(KEY, { status: 200, body });
+    expect(line).toEqual({
+      ok: true,
+      value: '{"ticket":"kleio1qqqq","expiresAt":1700000300000}',
+    });
+    expect(line.ok && line.value).not.toContain("ABC");
+  });
+
+  it("prints why there's no ticket while the link can't pair yet", () => {
+    const answer = (ticketError: unknown) => ({
+      status: 200,
+      body: { code: "ABCDEF", expiresAt: 1, admin: true, forKey: KEY, ticket: null, ticketError },
+    });
+    expect(pairForKeyLine(KEY, answer("link_down"))).toEqual({
+      ok: true,
+      value: '{"ticketError":"link_down"}',
+    });
+    expect(pairForKeyLine(KEY, answer(null))).toEqual({
+      ok: true,
+      value: '{"ticketError":"unknown"}',
+    });
+  });
+
+  it("fails when the host refused, or didn't make the code for that key", () => {
+    expect(pairForKeyLine(KEY, { status: 403, body: { error: "forbidden" } })).toEqual({
+      ok: false,
+      error: "pair failed: HTTP 403 (forbidden)",
+    });
+    expect(pairForKeyLine(KEY, { status: 200, body: "<html>" })).toEqual({
+      ok: false,
+      error: "pair failed: an answer that isn't JSON",
+    });
+    // A host older than the command ignores forKey: its code would wait for an Allow.
+    for (const forKey of [undefined, null, `${"0".repeat(64)}`]) {
+      const line = pairForKeyLine(KEY, {
+        status: 200,
+        body: { code: "ABCDEF", expiresAt: 1, ticket: "kleio1qqqq", forKey },
+      });
+      expect(line).toMatchObject({ ok: false });
+      expect(line.ok ? "" : line.error).toContain("older than this command");
+      expect(line.ok ? "" : line.error).not.toContain("kleio1");
+    }
   });
 });

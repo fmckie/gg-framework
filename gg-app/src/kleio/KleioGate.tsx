@@ -8,6 +8,11 @@
 // 1, 2, 5 and 10 s, then every 30 s, while on screen, and at once when the
 // network or the app comes back. A device the host turned away is asked to
 // pair again instead.
+//
+// On a Mac that isn't paired, it asks where Kleio should live: on this Mac,
+// which the app sets up as the host (WhereKleioLives), or on a host the
+// person already has. Once a launch, after the host answers, a Mac updates
+// the host it set up if the app carries a newer one.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -17,6 +22,8 @@ import { activeLink, linkRetryMs, linkVerdict, rememberReached } from "./hostRea
 import type { LinkStatus } from "./kleioLink";
 import { KleioMark } from "./KleioMark";
 import { RemoteHostModal } from "./LazyRemoteHostModal";
+import { WhereKleioLives } from "./LazyWhereKleioLives";
+import { canHostHere, thisMac } from "./thisMac";
 import { useKleioRemote } from "./useKleioRemote";
 
 type Reach = "checking" | "ok" | "down";
@@ -40,6 +47,7 @@ export function KleioGate({ children }: { children: ReactNode }): React.ReactEle
   // Failed checks in a row, for how soon the link's next one comes.
   const misses = useRef(0);
   const inFlight = useRef(false);
+  const updateAsked = useRef(false);
   const active = status?.active ?? null;
   const host = active?.host ?? null;
   const device = isPhone() ? "iPhone" : "Mac";
@@ -98,12 +106,20 @@ export function KleioGate({ children }: { children: ReactNode }): React.ReactEle
     };
   }, [active, reach, overLink, probe]);
 
+  useEffect(() => {
+    if (reach !== "ok" || updateAsked.current || !canHostHere()) return;
+    updateAsked.current = true;
+    thisMac.update().catch((e: unknown) => console.warn("kleio: updating this Mac's host", e));
+  }, [reach]);
+
   // Once the app is up it stays up; a later drop is handled inside the app.
   if (active && reach === "ok") return <>{children}</>;
 
   let body: React.ReactElement;
   if (status === null || (active && reach === "checking")) {
     body = <p className="kleio-gate-text">Connecting…</p>;
+  } else if (!active && !status.paired && canHostHere()) {
+    body = <WhereKleioLives onAlreadyHaveHost={() => setPairing(true)} />;
   } else if (!active) {
     body = (
       <>
