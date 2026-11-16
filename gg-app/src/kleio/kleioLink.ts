@@ -144,6 +144,19 @@ export const kleioLink = {
   cancelPair: () => invoke<void>("kleio_link_pair_cancel"),
 };
 
+// pair.rs PairError's words for RelayUnreachable, Request and TimedOut.
+const NETWORK_FAILURES = [
+  "can't reach the relay",
+  "Pairing didn't finish:",
+  "Pairing took longer than",
+];
+
+/** Whether pairing failed because the link couldn't get through, not for any other reason. */
+export function pairingNetworkFailure(e: unknown): boolean {
+  const text = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+  return NETWORK_FAILURES.some((words) => text.includes(words));
+}
+
 /**
  * The link's status: `undefined` until the first answer, `null` when this
  * build has no link (or isn't running in Tauri). With `everyMs` it's read

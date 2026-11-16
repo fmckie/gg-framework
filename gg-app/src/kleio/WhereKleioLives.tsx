@@ -6,6 +6,7 @@
 
 import { useEffect, useId, useState } from "react";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { pairingNetworkFailure } from "./kleioLink";
 import { StepBadge } from "./StepBadge";
 import { OFFLINE, thisMac, type InstallStep, type MacKind } from "./thisMac";
 
@@ -14,8 +15,7 @@ type Step = "install" | "start" | "connect";
 type Phase =
   | { readonly kind: "choose" }
   | { readonly kind: "working"; readonly step: Step }
-  /** `step` is null when nothing was started (no internet). */
-  | { readonly kind: "failed"; readonly step: Step | null; readonly error: string }
+  | { readonly kind: "failed"; readonly step: Step; readonly error: string }
   | { readonly kind: "done" };
 
 const STEPS: readonly { readonly step: Step; readonly text: string }[] = [
@@ -68,11 +68,6 @@ export function WhereKleioLives({
   }, []);
 
   const setUp = async (): Promise<void> => {
-    // Pairing goes through a relay, so it can't finish offline: start nothing.
-    if (navigator.onLine === false) {
-      setPhase({ kind: "failed", step: null, error: OFFLINE });
-      return;
-    }
     let step: Step = "install";
     const at = (next: Step): void => {
       step = next;
@@ -85,7 +80,9 @@ export function WhereKleioLives({
       await thisMac.pair();
       setPhase({ kind: "done" });
     } catch (e) {
-      setPhase({ kind: "failed", step, error: errorText(e) });
+      // Offline only if connecting couldn't get through too: navigator.onLine can be stuck false.
+      const offline = navigator.onLine === false && pairingNetworkFailure(e);
+      setPhase({ kind: "failed", step, error: offline ? OFFLINE : errorText(e) });
     }
   };
 
@@ -119,25 +116,23 @@ export function WhereKleioLives({
   }
 
   if (phase.kind === "working" || phase.kind === "failed") {
-    const current = phase.step === null ? -1 : STEPS.findIndex((s) => s.step === phase.step);
+    const current = STEPS.findIndex((s) => s.step === phase.step);
     return (
       <>
         <h1 className="kleio-gate-title">Setting up Kleio on this Mac</h1>
-        {phase.step !== null && (
-          <ol className="kleio-where-steps" aria-live="polite">
-            {STEPS.map((s, i) => (
-              <li
-                key={s.step}
-                className="kleio-where-step"
-                aria-current={i === current ? "step" : undefined}
-              >
-                <span>{s.text}</span>
-                {i < current && <StepBadge mark="done" />}
-                {i === current && phase.kind === "working" && <StepBadge mark="working" />}
-              </li>
-            ))}
-          </ol>
-        )}
+        <ol className="kleio-where-steps" aria-live="polite">
+          {STEPS.map((s, i) => (
+            <li
+              key={s.step}
+              className="kleio-where-step"
+              aria-current={i === current ? "step" : undefined}
+            >
+              <span>{s.text}</span>
+              {i < current && <StepBadge mark="done" />}
+              {i === current && phase.kind === "working" && <StepBadge mark="working" />}
+            </li>
+          ))}
+        </ol>
         {phase.kind === "failed" && (
           <>
             <p className="kleio-gate-text" role="alert">

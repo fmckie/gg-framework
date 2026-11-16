@@ -184,22 +184,48 @@ describe("WhereKleioLives", () => {
     expect(calls("kleio_host_install")).toBe(2);
   });
 
-  it("offline, says Kleio needs the internet and starts nothing; online again, Try again works", async () => {
+  it("with navigator.onLine stuck false, still sets up and connects this Mac", async () => {
     answer("laptop");
+    online(false);
+    render(<WhereKleioLives onAlreadyHaveHost={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Set up Kleio on this Mac" }));
+    expect(
+      await screen.findByRole("heading", { name: "Kleio is set up on this Mac" }),
+    ).toBeDefined();
+    expect(calls("kleio_this_mac_pair")).toBe(1);
+  });
+
+  const RELAY_UNREACHABLE =
+    "Kleio can't reach the relay in this QR code (example.com). Check this device is online, or try another network.";
+
+  it("offline, says Kleio needs the internet when connecting can't get through; online again, Try again works", async () => {
+    let fail = true;
+    answer("laptop", undefined, async () => {
+      if (fail) throw RELAY_UNREACHABLE;
+      return { host: "this-mac", admin: true };
+    });
     online(false);
     render(<WhereKleioLives onAlreadyHaveHost={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "Set up Kleio on this Mac" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(OFFLINE);
     expect(alert.textContent).toContain("Kleio needs the internet once to finish setting up.");
-    expect(screen.queryByRole("list")).toBeNull();
-    expect(calls("kleio_host_install")).toBe(0);
-    expect(calls("kleio_this_mac_pair")).toBe(0);
+    expect(steps()).toEqual(["Install Kleio on this MacDone", "Start itDone", "Connect this Mac"]);
+    fail = false;
     online(true);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(
       await screen.findByRole("heading", { name: "Kleio is set up on this Mac" }),
     ).toBeDefined();
+  });
+
+  it("online, a connection that can't get through keeps the link's own words", async () => {
+    answer("desktop", undefined, async () => {
+      throw RELAY_UNREACHABLE;
+    });
+    render(<WhereKleioLives onAlreadyHaveHost={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Set up Kleio on this Mac" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(RELAY_UNREACHABLE);
   });
 
   it("shows the host's own words when the pairing can't reach a relay, and Back returns to the choice", async () => {

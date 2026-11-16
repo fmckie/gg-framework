@@ -332,15 +332,50 @@ describe("LinkConfirm", () => {
     expect(onBack).not.toHaveBeenCalled();
   });
 
-  it("on a Mac with no network, says so in the table's words and dials nothing", async () => {
+  it("with navigator.onLine stuck false, as on the iOS simulator, still pairs", async () => {
     vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const run = pairing();
+    const onPaired = vi.fn();
+    renderConfirm(onPaired);
+    fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+    await screen.findByRole("button", { name: "Reaching the relay…" });
+    await act(async () => run.finish({}));
+    await waitFor(() => expect(onPaired).toHaveBeenCalledWith(null));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("on a Mac with no network, tries, then says so in the table's words when the link can't get through", async () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const failures = [
+      words("relay-unreachable", "Mac"),
+      "Pairing didn't finish: connection lost",
+      "Pairing took longer than 20 s. Check your connection, then try again.",
+    ];
+    for (const failure of failures) {
+      invokeMock.mockImplementation(async (cmd) => {
+        if (cmd !== "kleio_link_pair") throw new Error(`unexpected invoke ${cmd}`);
+        throw failure;
+      });
+      renderConfirm();
+      fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+      expect((await screen.findByRole("alert")).textContent).toBe(words("offline", "Mac"));
+      expect((screen.getByRole("button", { name: "Pair" }) as HTMLButtonElement).disabled).toBe(
+        false,
+      );
+      cleanup();
+    }
+    expect(invokeMock).toHaveBeenCalledTimes(failures.length);
+  });
+
+  it("with no network, a failure that isn't the network's keeps its own words", async () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    invokeMock.mockImplementation(async (cmd) => {
+      if (cmd !== "kleio_link_pair") throw new Error(`unexpected invoke ${cmd}`);
+      throw words("expired");
+    });
     renderConfirm();
     fireEvent.click(screen.getByRole("button", { name: "Pair" }));
-    expect((await screen.findByRole("alert")).textContent).toBe(words("offline", "Mac"));
-    expect(invokeMock).not.toHaveBeenCalled();
-    expect((screen.getByRole("button", { name: "Pair" }) as HTMLButtonElement).disabled).toBe(
-      false,
-    );
+    expect((await screen.findByRole("alert")).textContent).toBe(words("expired"));
   });
 
   it("on an iPhone gone offline on the way, says that rather than what the link saw", async () => {
