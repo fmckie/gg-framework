@@ -5,6 +5,7 @@ import type {} from "vitest/jsdom";
 import { getVersion } from "@tauri-apps/api/app";
 import { openWhatsNewWindow } from "./agent";
 import { WhatsNewModal } from "./WhatsNewModal";
+import { KLEIO_CHANGELOG } from "./kleio-changelog";
 
 const windowState = vi.hoisted(() => ({ label: "main" }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn() }));
@@ -46,11 +47,12 @@ describe("release-notes trigger", () => {
     expect(openWhatsNewWindow).not.toHaveBeenCalled();
   });
 
-  it("loads the real history and opens notes once after an upgrade", async () => {
-    localStorage.setItem(key, "0.61.0");
+  it("loads Kleio's notes and opens them once after an upgrade to their version", async () => {
+    localStorage.setItem(key, "2.1.3");
+    vi.mocked(getVersion).mockResolvedValue(KLEIO_CHANGELOG[0]!.version);
     const view = render(<WhatsNewModal />);
     await waitFor(() => expect(openWhatsNewWindow).toHaveBeenCalledTimes(1));
-    expect(localStorage.getItem(key)).toBe("0.62.0");
+    expect(localStorage.getItem(key)).toBe(KLEIO_CHANGELOG[0]!.version);
     view.unmount();
     await act(async () => {
       render(<WhatsNewModal />);
@@ -58,11 +60,19 @@ describe("release-notes trigger", () => {
     expect(openWhatsNewWindow).toHaveBeenCalledTimes(1);
   });
 
-  it("opens no notes for a version the history doesn't cover, like a Kleio update", async () => {
-    localStorage.setItem(key, "0.73.2");
+  it("opens no notes for a version Kleio wrote none for", async () => {
+    localStorage.setItem(key, "2.0.0");
     vi.mocked(getVersion).mockResolvedValue("2.1.0");
     render(<WhatsNewModal />);
     await waitFor(() => expect(localStorage.getItem(key)).toBe("2.1.0"));
+    expect(openWhatsNewWindow).not.toHaveBeenCalled();
+  });
+
+  it("opens no notes for a version only upstream's changelog has", async () => {
+    localStorage.setItem(key, "0.73.1");
+    vi.mocked(getVersion).mockResolvedValue("0.73.2");
+    render(<WhatsNewModal />);
+    await waitFor(() => expect(localStorage.getItem(key)).toBe("0.73.2"));
     expect(openWhatsNewWindow).not.toHaveBeenCalled();
   });
 

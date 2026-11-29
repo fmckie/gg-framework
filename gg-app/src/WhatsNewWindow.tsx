@@ -2,7 +2,8 @@ import { useEffect } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { XIcon } from "@phosphor-icons/react";
 import { theme } from "./theme";
-import { recentChangelog } from "./changelog";
+import { recentChangelog, type ChangelogEntry } from "./changelog";
+import { KLEIO_CHANGELOG } from "./kleio-changelog";
 import { Confetti } from "./Confetti";
 import { ShimmerText } from "./ShimmerText";
 import { Badge } from "./Badge";
@@ -82,7 +83,11 @@ function closeSelf(): void {
     .catch(() => {});
 }
 
-export function WhatsNewWindow(): React.ReactElement {
+export function WhatsNewWindow({
+  entries = KLEIO_CHANGELOG,
+}: {
+  entries?: readonly ChangelogEntry[];
+} = {}): React.ReactElement {
   // Escape closes the window (the borderless window has no native chrome).
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -92,7 +97,7 @@ export function WhatsNewWindow(): React.ReactElement {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  const sections = recentChangelog(50);
+  const sections = recentChangelog(50, entries);
 
   return (
     <div className="whatsnew-window" style={{ background: theme.surface2 }}>
@@ -100,7 +105,7 @@ export function WhatsNewWindow(): React.ReactElement {
       <div className="modal-head">
         <div className="modal-title">
           <ShimmerText base={theme.primary} bright={theme.secondary}>
-            What&apos;s new with GG Coder
+            What&apos;s new in Kleio
           </ShimmerText>
         </div>
         <button

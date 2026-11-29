@@ -47,12 +47,12 @@ export function WhatsNewModal(): null {
         // must not load it into every workspace just to check its length.
         let notes = false;
         if (seen !== null) {
-          const { CHANGELOG } = await import("./changelog");
+          const { KLEIO_CHANGELOG } = await import("./kleio-changelog");
           if (cancelled) return;
-          // kleio: only notes written for this very version. Kleio's versions
-          // have none in the upstream changelog, so a Kleio update never opens
-          // the upstream app's release notes.
-          notes = CHANGELOG.some((entry) => entry.version === version);
+          // kleio: only Kleio's own notes, and only for this very version.
+          // Upstream's changelog numbers its versions differently, so an
+          // upstream entry never opens the window.
+          notes = KLEIO_CHANGELOG.some((entry) => entry.version === version);
         }
         // Persist before opening so a re-check never re-opens it.
         localStorage.setItem(STORAGE_KEY, version);
