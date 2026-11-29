@@ -3,9 +3,11 @@
 How the packaged desktop app ships and runs identically on all three OSes — not
 just under `pnpm tauri dev`.
 
-This is upstream distribution documentation. The fork imports the source but
-restricts publication jobs to `KenKaiii/gg-framework`. Local integration does not
-authorize signing, downloads of system runtimes, publication, or deployment.
+This is mostly upstream distribution documentation. The fork imports the source
+but restricts publication jobs to `KenKaiii/gg-framework`. Local integration does
+not authorize signing, downloads of system runtimes, publication, or deployment.
+Kleio's own Mac releases are built on one Mac with `publish:update`, described in
+[Kleio releases from this Mac](#kleio-releases-from-this-mac-publishupdate).
 
 ## The bundling model
 
@@ -88,9 +90,9 @@ Apple notarization requires every embedded Mach-O (the staged Node runtime and
 the sidecar's native addons: sharp, libvips, onnxruntime, fsevents) to carry a
 Developer ID signature + secure timestamp + hardened runtime. Tauri signs the
 app shell and the `externalBin` it knows about, but not arbitrary
-`bundle.resources`, so the release workflow runs `scripts/sign-nested-macos.sh`
-between cert import and `tauri build` to deep-sign them. The app shell + Node
-runtime get the JIT / library-loading entitlements in
+`bundle.resources`, so `publish:update` (and upstream's release workflow, between
+cert import and `tauri build`) runs `scripts/sign-nested-macos.sh` to deep-sign
+them. The app shell + Node runtime get the JIT / library-loading entitlements in
 `src-tauri/entitlements.plist` (referenced from `bundle.macOS.entitlements`) —
 without them a hardened-runtime Node crashes at launch.
 
@@ -103,7 +105,75 @@ runtime in Rust (`window_chrome()` / `apply_mac_overlay`), not in the shared
 traffic-light insets in `App.css` only apply on macOS — no dead left gutter or
 top offset on Windows/Linux.
 
-## Release pipeline
+## Kleio releases from this Mac (`publish:update`)
+
+`pnpm --filter gg-app run publish:update` builds, signs, notarizes and publishes
+a Kleio release from this Mac as the GitHub release `kleio-v<version>`
+(`.gg/commands/release.md` has the whole procedure). Nothing runs in CI.
+
+### One-time setup: notarization credentials
+
+Make an app-specific password at account.apple.com → Sign-In and Security →
+App-Specific Passwords, for an Apple ID in team `35MTH2SNXQ` whose Developer ID
+agreements are accepted. Then store it, and the team, in the login keychain:
+
+```bash
+# The Apple ID is the account and the app-specific password the secret. Leave -w
+# last with no value: security asks for the password twice, so it never lands
+# in the shell history.
+security add-generic-password -U -s kleio-notary -l "Kleio notarization" -a "YOUR_APPLE_ID_EMAIL" -w
+security add-generic-password -U -s kleio-notary-team -l "Kleio notarization team" -a team -w 35MTH2SNXQ
+
+security find-generic-password -s kleio-notary | grep '"acct"'   # the Apple ID, never the password
+security find-generic-password -s kleio-notary-team -w           # 35MTH2SNXQ
+```
+
+The script also needs the Developer ID Application identity in the keychain and
+the updater key (`~/.tauri/kleio-updater.key`, its password under the keychain
+service `kleio-updater`). It checks the notary credentials with
+`xcrun notarytool history` before building, and stops if the stored team is not
+the signing identity's.
+
+### What it does, in order
+
+1. Builds the sidecar, Node runtime and host, and signs every Mach-O in them
+   (`sign-nested-macos.sh`).
+2. `tauri build --bundles app,dmg` with `APPLE_ID`, `APPLE_PASSWORD` and
+   `APPLE_TEAM_ID` set from the keychain. Tauri signs the app, has Apple notarize
+   it and staples the ticket, then makes the DMG and the update bundle
+   (`Kleio.app.tar.gz` + `.sig`) from the stapled app.
+3. Notarizes the DMG with `xcrun notarytool submit --wait` and staples it. Tauri
+   only code-signs the DMG.
+4. Checks, printing each result, and stops before uploading if any fails
+   (`scripts/macos-release-checks.mjs`): `codesign --verify` on the app; every
+   Mach-O inside has the hardened runtime, a secure timestamp and team
+   `35MTH2SNXQ`, and `ggnode` and `gg-app` carry the Node entitlements;
+   `stapler validate` and `spctl` (`source=Notarized Developer ID`) on the app,
+   on the app unpacked from `Kleio.app.tar.gz`, on the DMG and on the app inside
+   the mounted DMG; and the update's minisign signature against
+   `plugins.updater.pubkey`.
+5. Uploads `Kleio_<version>_aarch64.dmg`, `Kleio.app.tar.gz`, its `.sig` and
+   `latest.json`.
+
+Installed copies read `latest.json` and install `Kleio.app.tar.gz`. A fresh
+download uses the DMG. Both hold the same notarized, stapled app, so Gatekeeper
+opens it without a warning, even offline.
+
+`--dry-run` does all of this but the upload; Apple keeps the notary submissions
+privately, so it publishes nothing. `--dry-run --skip-notarize` builds and signs
+without the credentials, skips notarization and the Gatekeeper checks, and ends
+"NOT notarized: this build cannot be published". A real publish refuses
+`--skip-notarize`.
+
+Releases are Apple Silicon only: `ggnode`, the Rust app, the sidecar's native
+modules and `kleio-link-host` are arm64 builds, and `latest.json` lists only
+`darwin-aarch64`.
+
+## Release pipeline (upstream)
+
+These CI sections are upstream's workflow. It builds only on
+`KenKaiii/gg-framework`, so it never runs for Kleio, and its team ID
+`396M7LY29W` is upstream's.
 
 `.github/workflows/release.yml` runs on a `v*` tag: a matrix (`macos-14` arm64,
 `windows-latest`, `ubuntu-latest`) stages node + sidecar, smoke tests, then
@@ -119,7 +189,7 @@ not built — see the matrix comment in `release.yml`.
 `.github/workflows/ci.yml`'s `app` job exercises the same cross-OS spawn path on
 every push/PR (stage + bundle + smoke + `cargo test`) without a full bundle.
 
-### Protected release environment and required secrets
+### Protected release environment and required secrets (upstream)
 
 Create a GitHub Actions environment named **`desktop-production`**, require the
 release approvers there, restrict deployment to protected `v*` tags, and store
@@ -149,7 +219,7 @@ value fails preflight rather than publishing an unsigned build):
 | `APPLE_PASSWORD` | an **app-specific** password for that Apple ID (not the account password). |
 | `APPLE_TEAM_ID` | Apple Team ID — `396M7LY29W`. |
 
-## macOS signing setup (one-time)
+## macOS signing setup for upstream's CI (one-time)
 
 1. **Create a Developer ID Application certificate.** On your Mac, Keychain
    Access → Certificate Assistant → _Request a Certificate From a Certificate
