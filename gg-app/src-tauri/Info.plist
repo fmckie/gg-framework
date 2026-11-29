@@ -4,8 +4,8 @@
 <dict>
     <!--
       Tauri merges these strings into the generated macOS app Info.plist.
-      Permissions apply both to GG Coder's webview and to dev apps launched by
-      its agent, because macOS identifies GG Coder as the responsible parent.
+      Permissions apply both to Kleio's webview and to dev apps launched by
+      its agent, because macOS identifies Kleio as the responsible parent.
     -->
     <key>NSCameraUsageDescription</key>
     <string>GG Coder uses your camera locally to track which window you're looking at and focus it. Video never leaves your machine.</string>
