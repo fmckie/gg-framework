@@ -46,6 +46,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # For the version-alignment test in the next step.
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile
       - name: Validate tag and every release credential
         shell: bash
         env:
@@ -67,6 +75,14 @@ jobs:
             echo "Release tag must point to a commit on origin/main" >&2
             exit 1
           }
+          # The tag is the app's bumped version (pnpm --filter gg-app bump), never
+          # typed by hand: every version field must agree, and the tag must be it.
+          version="$(node -p "require('./gg-app/src-tauri/tauri.conf.json').version")"
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || {
+            echo "Tag $GITHUB_REF_NAME is not v$version, gg-app's version in tauri.conf.json" >&2
+            exit 1
+          }
+          pnpm --filter gg-app exec vitest run scripts/version-alignment.test.mjs
           required=(
             TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
             APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
@@ -139,6 +155,13 @@ jobs:
             echo "Release tag must point to a commit on origin/main" >&2
             exit 1
           }
+          # The tag is the app's bumped version (pnpm --filter gg-app bump), never
+          # typed by hand: every version field must agree, and the tag must be it.
+          version="$(node -p "require('./gg-app/src-tauri/tauri.conf.json').version")"
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || {
+            echo "Tag $GITHUB_REF_NAME is not v$version, gg-app's version in tauri.conf.json" >&2
+            exit 1
+          }
           required=(TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD)
           if [[ "$RUNNER_OS" == "macOS" ]]; then
             required+=(
@@ -181,6 +204,11 @@ jobs:
 
       - name: Install
         run: pnpm install --frozen-lockfile
+
+      # The same check as the preflight's, on the tree this leg builds.
+      - name: Version alignment
+        shell: bash
+        run: pnpm --filter gg-app exec vitest run scripts/version-alignment.test.mjs
 
       # shell: bash is load-bearing on the windows-latest leg. The default shell
       # there is PowerShell, which does NOT abort a multi-line script when an
