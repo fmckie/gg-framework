@@ -1774,10 +1774,13 @@ export const CHANGELOG: ChangelogEntry[] = [
  * preserved. A version whose bullets would spill past the cap is included with
  * only the bullets that fit.
  */
-export function recentChangelog(maxItems = 50): ChangelogEntry[] {
+export function recentChangelog(
+  maxItems = 50,
+  entries: readonly ChangelogEntry[] = CHANGELOG,
+): ChangelogEntry[] {
   const out: ChangelogEntry[] = [];
   let count = 0;
-  for (const entry of CHANGELOG) {
+  for (const entry of entries) {
     if (count >= maxItems) break;
     const items = entry.items.slice(0, maxItems - count);
     if (items.length === 0) break;
