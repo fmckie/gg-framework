@@ -323,7 +323,7 @@
         "flags": "giu"
       },
       "expectedOccurrences": {
-        "tracked": 1544,
+        "tracked": 1522,
         "packed": 0
       },
       "bucket": "compatibility",
@@ -2789,7 +2789,7 @@
       },
       "expectedOccurrences": {
         "tracked": 0,
-        "packed": 5
+        "packed": 3
       },
       "bucket": "compatibility",
       "owner": "Coder runtime owner",
@@ -4792,7 +4792,7 @@
         "flags": "gu"
       },
       "expectedOccurrences": {
-        "tracked": 3
+        "tracked": 2
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
@@ -5799,7 +5799,7 @@
         "flags": "gu"
       },
       "expectedOccurrences": {
-        "packed": 6
+        "packed": 3
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
@@ -5818,7 +5818,7 @@
         "flags": "gu"
       },
       "expectedOccurrences": {
-        "packed": 62
+        "packed": 58
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
@@ -6066,25 +6066,6 @@
       },
       "expectedOccurrences": {
         "packed": 4
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Exact emitted contexts from reviewed source: generated implementation comments/declarations, copied upstream skills, unchanged benchmark fixtures, imported app mentor wording, and their source-map fragments. No allowance for new engine dependency names.",
-      "removeWhen": "Review the exact generated artifact against its classified source whenever the build output changes."
-    },
-    {
-      "id": "packed-20260911-ad7f2b4726d3",
-      "path": "packages/ggcoder/dist/app-sidecar/history-routes.js",
-      "scope": "content",
-      "targets": [
-        "packed"
-      ],
-      "match": {
-        "regex": "(?:message: \"GG Coder stopped mid-run, so this turn is incomplete\\. Any files its tools already changed are still on disk\\.\",)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "packed": 1
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
@@ -6426,7 +6407,7 @@
         "flags": "gu"
       },
       "expectedOccurrences": {
-        "packed": 3
+        "packed": 1
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
@@ -6445,7 +6426,7 @@
         "flags": "gu"
       },
       "expectedOccurrences": {
-        "packed": 4
+        "packed": 2
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
@@ -6692,7 +6673,7 @@
         "flags": "gu"
       },
       "expectedOccurrences": {
-        "packed": 7
+        "packed": 1
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
@@ -6768,7 +6749,7 @@
         "flags": "gu"
       },
       "expectedOccurrences": {
-        "packed": 28
+        "packed": 10
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
@@ -6788,25 +6769,6 @@
       },
       "expectedOccurrences": {
         "packed": 1
-      },
-      "bucket": "compatibility",
-      "owner": "Kleio framework maintainers",
-      "reason": "Exact emitted OAuth/provider metadata, persisted source/progress/transcript identifiers, and ACP protocol labels from already classified source. These values are compatibility contracts, not a package rename.",
-      "removeWhen": "Review the exact generated artifact against its classified source whenever the build output changes."
-    },
-    {
-      "id": "packed-20260911-8adc4f72c161",
-      "path": "packages/ggcoder/dist/core/mcp/oauth-provider.js",
-      "scope": "content",
-      "targets": [
-        "packed"
-      ],
-      "match": {
-        "regex": "(?:client_name: \"GG Coder\",|client_uri: \"https://github\\.com/kenkaiii/gg-coder\",)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "packed": 2
       },
       "bucket": "compatibility",
       "owner": "Kleio framework maintainers",
@@ -7077,25 +7039,6 @@
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
       "reason": "Exact emitted contexts from reviewed source: generated implementation comments/declarations, copied upstream skills, unchanged benchmark fixtures, imported app mentor wording, and their source-map fragments. No allowance for new engine dependency names.",
-      "removeWhen": "Review the exact generated artifact against its classified source whenever the build output changes."
-    },
-    {
-      "id": "packed-20260911-c17b86d9d9c3",
-      "path": "packages/ggcoder/dist/core/session-preview.js",
-      "scope": "content",
-      "targets": [
-        "packed"
-      ],
-      "match": {
-        "regex": "(?:const AUTOPILOT_PROMPT_PREFIX = \"\\[Autopilot\\] This turn was triggered by Ken, GG Coder's automated reviewer\";)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "packed": 1
-      },
-      "bucket": "compatibility",
-      "owner": "Kleio framework maintainers",
-      "reason": "Exact emitted OAuth/provider metadata, persisted source/progress/transcript identifiers, and ACP protocol labels from already classified source. These values are compatibility contracts, not a package rename.",
       "removeWhen": "Review the exact generated artifact against its classified source whenever the build output changes."
     },
     {
@@ -7430,25 +7373,6 @@
       ],
       "match": {
         "regex": "(?:\\/\\/ with fields a newer ggcoder understands\\.)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "packed": 1
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Emitted contexts of upstream text imported by the 2026-09-24 sync (3d36e760): a reworded implementation comment and a new Ken prompt line, plus their source-map fragment. No allowance for new engine dependency names.",
-      "removeWhen": "Review the exact generated artifact against its classified source whenever the build output changes."
-    },
-    {
-      "id": "packed-20260924-debc0c2efeb6",
-      "path": "packages/ggcoder/dist/core/ken-prompt.js",
-      "scope": "content",
-      "targets": [
-        "packed"
-      ],
-      "match": {
-        "regex": "(?:If indexing is genuinely needed, hand it to GG Coder, )",
         "flags": "gu"
       },
       "expectedOccurrences": {
@@ -7814,7 +7738,7 @@
         "flags": "gu"
       },
       "expectedOccurrences": {
-        "packed": 56
+        "packed": 22
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
@@ -7872,44 +7796,6 @@
       },
       "expectedOccurrences": {
         "packed": 1
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Emitted contexts of upstream text imported by the 2026-10-29 selective sync (5789eabb): Ken mentor wording kept as GG Coder (owner decision, 2026-10-29). No allowance for new engine dependency names.",
-      "removeWhen": "Review the exact generated artifact against its classified source whenever the build output changes."
-    },
-    {
-      "id": "packed-20261029-420b80b44765",
-      "path": "packages/ggcoder/dist/core/ken-context.js",
-      "scope": "content",
-      "targets": [
-        "packed"
-      ],
-      "match": {
-        "regex": "(?:\"ALL_CLEAR, IGNORE, or HUMAN\\), with the payload after\\. If GG Coder ended by \" \\+|intro: \"## Who you are\\\\nYou are Ken Kai, mentoring the user inside GG Coder\\. Your persona is in your system prompt\\. Below is what GG Coder and the user are working on\\.\",|intro: \"## Your role\\\\nYou are Ken Kai in autopilot, reviewing GG Coder's just-finished turn\\. No user is in this conversation; a machine parses your reply\\. Below is the work under review\\.\",)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "packed": 4
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Emitted contexts of upstream text imported by the 2026-10-29 selective sync (5789eabb): Ken mentor wording kept as GG Coder (owner decision, 2026-10-29). No allowance for new engine dependency names.",
-      "removeWhen": "Review the exact generated artifact against its classified source whenever the build output changes."
-    },
-    {
-      "id": "packed-20261029-debc0c2efeb6",
-      "path": "packages/ggcoder/dist/core/ken-prompt.js",
-      "scope": "content",
-      "targets": [
-        "packed"
-      ],
-      "match": {
-        "regex": "(?:`PROMPT\\\\n<a runnable GG Coder prompt: a few lines, or a short bullet list when ` \\+|`known in-scope gap\\. The prompt body should tell GG Coder to fix it AND prove it ` \\+|`only if GG Coder needs it to do the work>\\\\n\\\\n` \\+|`what to do and why, never raw code to paste\\. One coherent unit of work\\. Prefer prompts that tell GG Coder ` \\+|`when GG Coder itself needs it to do the job\\. The parser reads the FIRST line ` \\+)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "packed": 5
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",

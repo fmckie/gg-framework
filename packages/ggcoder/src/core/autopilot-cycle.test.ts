@@ -5,6 +5,7 @@ import {
   frameAutopilotInjection,
   AUTOPILOT_INJECTION_PREAMBLE,
   AUTOPILOT_PLAN_DRAFTING_REASON,
+  autopilotPreambleOf,
   AUTOPILOT_VERIFY_PROMPT,
   type AutopilotCycleDeps,
   type AutopilotCycleEmit,
@@ -635,5 +636,22 @@ describe("AUTOPILOT_INJECTION_PREAMBLE", () => {
     expect(AUTOPILOT_INJECTION_PREAMBLE).toMatch(
       /^\[Autopilot\] This turn was triggered by Ken, Kleio's automated reviewer/,
     );
+  });
+});
+
+describe("autopilotPreambleOf", () => {
+  it("finds the current preamble and one saved under an older app name", () => {
+    expect(autopilotPreambleOf(frameAutopilotInjection("Fix it."))).toBe(
+      AUTOPILOT_INJECTION_PREAMBLE,
+    );
+    const older = AUTOPILOT_INJECTION_PREAMBLE.replace("Kleio's", "Another App's");
+    expect(autopilotPreambleOf(`${older}\n\nFix it.`)).toBe(older);
+  });
+
+  it("ignores text that only shares the opening words", () => {
+    expect(
+      autopilotPreambleOf("[Autopilot] This turn was triggered by Ken, see above."),
+    ).toBeNull();
+    expect(autopilotPreambleOf("Fix it.")).toBeNull();
   });
 });
