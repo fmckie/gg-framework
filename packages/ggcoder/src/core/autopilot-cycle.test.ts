@@ -623,3 +623,9 @@ describe("driveAutopilotCycle — plan branch", () => {
     ]);
   });
 });
+
+describe("AUTOPILOT_PLAN_DRAFTING_REASON", () => {
+  it("names Kleio, not the upstream app", () => {
+    expect(AUTOPILOT_PLAN_DRAFTING_REASON).toMatch(/^Kleio is still drafting a plan/);
+  });
+});

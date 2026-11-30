@@ -27,7 +27,7 @@ import { CORPUS_UNVERIFIED_REASON, type AutopilotVerdict } from "./autopilot-ver
  *  submitted plan to review and the session is read-only, so the loop halts
  *  and hands control to the user. */
 export const AUTOPILOT_PLAN_DRAFTING_REASON =
-  "GG Coder is still drafting a plan (plan mode is active with nothing submitted). Finish or cancel the plan yourself; autopilot can't prompt a read-only session.";
+  "Kleio is still drafting a plan (plan mode is active with nothing submitted). Finish or cancel the plan yourself; autopilot can't prompt a read-only session.";
 
 /** Injected when Autopilot finds the work unchecked before its review. */
 export const AUTOPILOT_VERIFY_PROMPT =

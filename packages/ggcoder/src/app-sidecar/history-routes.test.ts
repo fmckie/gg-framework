@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { restoredWorkerRows } from "./history-routes.js";
+import { INTERRUPTED_RUN_MESSAGE, restoredWorkerRows } from "./history-routes.js";
 
 const spawn = {
   name: "spawn_agent",
@@ -29,5 +29,11 @@ describe("restoredWorkerRows", () => {
     expect(restoredWorkerRows({ name: "subagent", args: { agent: "scout" } }, true)).toEqual([
       { agentName: "scout", status: "error", toolUseCount: 0 },
     ]);
+  });
+});
+
+describe("INTERRUPTED_RUN_MESSAGE", () => {
+  it("names Kleio, not the upstream app", () => {
+    expect(INTERRUPTED_RUN_MESSAGE).toMatch(/^Kleio stopped mid-run/);
   });
 });
