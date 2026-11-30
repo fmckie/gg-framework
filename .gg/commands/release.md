@@ -57,19 +57,39 @@ up. Merge once CI is green.
 
 ## 5. Show the user, then stop
 Report the version, the notes, the main commit that will be released (the
-merged release PR), and the checks. Wait for the user to say go.
+merged release PR), and the checks. Also check that the notarization
+credentials are in the keychain, and report it if they aren't:
+```
+security find-generic-password -s kleio-notary | grep '"acct"'   # the Apple ID
+security find-generic-password -s kleio-notary-team -w           # 35MTH2SNXQ
+```
+Wait for the user to say go.
 
 ## 6. Tag and publish (after the user says go)
 From that commit on main, with a clean tree:
 ```
-pnpm --filter gg-app run publish:update -- --dry-run   # build, sign, verify; publishes nothing
+pnpm --filter gg-app run publish:update -- --dry-run   # build, sign, notarize, verify; publishes nothing
 pnpm --filter gg-app run publish:update                # publishes kleio-v<version>
 ```
 `publish:update` reads the version from gg-app/package.json and makes the tag
 `kleio-v<version>` on the pushed commit. It builds and signs the Mac app on this
-Mac (Developer ID, and the updater key in ~/.tauri/kleio-updater.key), and
-installed copies offer the update in their banner. The iPhone isn't updated this
-way: install it with `pnpm --filter gg-app ios:device` (or Xcode).
+Mac (Developer ID, and the updater key in ~/.tauri/kleio-updater.key), has Apple
+notarize the app and the DMG, and staples both. Installed copies offer the update
+in their banner. The iPhone isn't updated this way: install it with
+`pnpm --filter gg-app ios:device` (or Xcode).
+
+Notarization needs two keychain items, set up once on this Mac (the commands are
+in gg-app/DISTRIBUTION.md, "Kleio releases from this Mac"): `kleio-notary` (the
+Apple ID and its app-specific password) and `kleio-notary-team` (`35MTH2SNXQ`).
+Without them both commands stop before building.
+
+The dry run must end with "built, signed, notarized and verified", after every
+check line says `ok`, including `spctl` with `source=Notarized Developer ID` for
+the app and the DMG. A dry run that says "NOT notarized" (`--skip-notarize`)
+can't be published. The release has four files:
+- `Kleio_<version>_aarch64.dmg`: what new users download (Apple Silicon only)
+- `Kleio.app.tar.gz` and `Kleio.app.tar.gz.sig`: the update installed copies fetch
+- `latest.json`: what the updater reads
 
 A `v*` tag runs `.github/workflows/release.yml`, which builds only on
 KenKaiii/gg-framework. It fails unless the tag is `v` plus tauri.conf.json's

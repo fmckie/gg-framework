@@ -5,11 +5,12 @@
   pixel → 1 window point and does NOT scale, so the final asset must be exactly
   the window's point size.
 
-  Finder draws the icon labels ("GG Coder", "Applications") itself, in BLACK,
+  Finder draws the icon labels ("Kleio", "Applications") itself, in BLACK,
   and macOS exposes no way to recolor them (create-dmg, which Tauri uses, only
   controls the background image + icon positions). So this background is LIGHT —
-  black labels read naturally, no shelves/pills/tiles needed. The brand still
-  comes through via the gradient ASCII wordmark and the accent arrow.
+  black labels read naturally, no shelves/pills/tiles needed. The brand comes
+  through via the Kleio mark (src/kleio/KleioMark.tsx: the icon's column-K beside
+  the wide-tracked Didot name, as on the home screen) in the icon's red.
 
   Icon centers: app at 2×(360,340)=(180,170), Applications at 2×(960,340)=
   (480,170) — matching appPosition / applicationFolderPosition in
@@ -20,9 +21,9 @@
     <meta charset="utf-8" />
     <style>
       :root {
-        --ink: #1c2230; /* primary text on light */
-        --muted: #5b6678; /* subtitle */
-        --dim: #8b94a4; /* footer */
+        --ink: #2a1c1e; /* primary text on light */
+        --muted: #6b5b5d; /* subtitle */
+        --dim: #8f8183; /* tagline */
       }
       * {
         margin: 0;
@@ -44,15 +45,15 @@
         background:
           radial-gradient(
             110% 80% at 50% -10%,
-            rgba(77, 157, 255, 0.1),
+            rgba(200, 40, 58, 0.07),
             transparent 55%
           ),
           radial-gradient(
             90% 70% at 50% 120%,
-            rgba(155, 140, 247, 0.1),
+            rgba(139, 21, 33, 0.07),
             transparent 60%
           ),
-          linear-gradient(180deg, #f4f6fb 0%, #e9edf5 100%);
+          linear-gradient(180deg, #f7f4f3 0%, #eee8e6 100%);
         color: var(--ink);
       }
       /* Faint grid texture for a subtle techy feel, very low contrast. */
@@ -61,41 +62,49 @@
         position: absolute;
         inset: 0;
         background-image:
-          linear-gradient(rgba(28, 34, 48, 0.04) 1px, transparent 1px),
-          linear-gradient(90deg, rgba(28, 34, 48, 0.04) 1px, transparent 1px);
+          linear-gradient(rgba(48, 28, 30, 0.04) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(48, 28, 30, 0.04) 1px, transparent 1px);
         background-size: 44px 44px;
         mask-image: radial-gradient(120% 80% at 50% 25%, #000 25%, transparent 80%);
       }
       .header {
         position: absolute;
-        top: 60px;
+        top: 40px;
         left: 0;
         right: 0;
         text-align: center;
       }
-      /* ASCII "GG CODER" banner, mirroring src/AsciiLogo.tsx + its brand
-         gradient (blue → periwinkle → blue). Monospace + pre to keep the
-         box-drawing glyphs aligned. */
-      .ascii {
-        display: inline-block;
-        font-family: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-        font-size: 15px;
-        line-height: 1.05;
-        white-space: pre;
-        background: linear-gradient(
-          100deg,
-          #2f7be0 0%,
-          #5566d8 25%,
-          #7a5fe0 50%,
-          #5566d8 75%,
-          #2f7be0 100%
-        );
-        -webkit-background-clip: text;
-        background-clip: text;
-        -webkit-text-fill-color: transparent;
+      /* The Kleio mark, laid out in a row so it clears the icons below. The mark
+         is white in the app; here it is tinted to the icon's red (--kleio-red). */
+      .mark {
+        display: inline-flex;
+        align-items: center;
+        gap: 34px;
+      }
+      .mark img {
+        display: block;
+        height: 80px;
+        width: auto;
+        filter: url(#kleio-red);
+      }
+      .wordmark {
+        font-family: Didot, "Bodoni 72", "Bodoni MT", "Times New Roman", serif;
+        font-size: 64px;
+        line-height: 1;
+        letter-spacing: 0.32em;
+        margin-right: -0.32em;
+        color: #8b1521;
+      }
+      /* The app's tagline (KleioHome.tsx). It sits up here because Finder's status
+         bar covers the bottom ~56pt of the 400pt window, where a footer would go. */
+      .tagline {
+        margin-top: 16px;
+        font-size: 20px;
+        color: var(--dim);
+        letter-spacing: 0.02em;
       }
       .sub {
-        margin-top: 22px;
+        margin-top: 12px;
         font-size: 22px;
         color: var(--muted);
         letter-spacing: 0.01em;
@@ -110,27 +119,21 @@
         align-items: center;
         justify-content: center;
       }
-      .footer {
-        position: absolute;
-        bottom: 50px;
-        left: 0;
-        right: 0;
-        text-align: center;
-        font-size: 18px;
-        color: var(--dim);
-        letter-spacing: 0.02em;
-      }
     </style>
   </head>
   <body>
     <div class="stage">
       <div class="header">
-        <div class="ascii"> ██████╗  ██████╗      ██████╗ ██████╗ ██████╗ ███████╗██████╗&#32;
-██╔════╝ ██╔════╝     ██╔════╝██╔═══██╗██╔══██╗██╔════╝██╔══██╗
-██║  ███╗██║  ███╗    ██║     ██║   ██║██║  ██║█████╗  ██████╔╝
-██║   ██║██║   ██║    ██║     ██║   ██║██║  ██║██╔══╝  ██╔══██╗
-╚██████╔╝╚██████╔╝    ╚██████╗╚██████╔╝██████╔╝███████╗██║  ██║
- ╚═════╝  ╚═════╝      ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝╚═╝  ╚═╝</div>
+        <svg width="0" height="0" style="position: absolute">
+          <filter id="kleio-red" color-interpolation-filters="sRGB">
+            <feColorMatrix type="matrix" values="0 0 0 0 0.545 0 0 0 0 0.082 0 0 0 0 0.129 0 0 0 1 0" />
+          </filter>
+        </svg>
+        <div class="mark" role="img" aria-label="Kleio">
+          <img src="../src/kleio/assets/kleio-mark.png" alt="" />
+          <span class="wordmark" aria-hidden="true">KLEIO</span>
+        </div>
+        <div class="tagline">Talk to your work: chat, code and specialists in one app.</div>
         <div class="sub">Drag the app into your Applications folder</div>
       </div>
 
@@ -138,16 +141,15 @@
         <svg width="300" height="36" viewBox="0 0 300 36" fill="none">
           <defs>
             <linearGradient id="ag" gradientUnits="userSpaceOnUse" x1="6" y1="0" x2="292" y2="0">
-              <stop offset="0" stop-color="#2f7be0" stop-opacity="0.55" />
-              <stop offset="1" stop-color="#7a5fe0" stop-opacity="1" />
+              <stop offset="0" stop-color="#c8283a" stop-opacity="0.45" />
+              <stop offset="1" stop-color="#8b1521" stop-opacity="1" />
             </linearGradient>
           </defs>
           <line x1="6" y1="18" x2="272" y2="18" stroke="url(#ag)" stroke-width="4" stroke-linecap="round" />
-          <path d="M266 6 L292 18 L266 30" stroke="#7a5fe0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+          <path d="M266 6 L292 18 L266 30" stroke="#8b1521" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none" />
         </svg>
       </div>
 
-      <div class="footer">GG Coder · the coding agent, on your desktop</div>
     </div>
   </body>
 </html>

@@ -22,6 +22,9 @@ import { json } from "./http.js";
 import type { SessionRouteContext } from "./route-context.js";
 import type http from "node:http";
 
+export const INTERRUPTED_RUN_MESSAGE =
+  "Kleio stopped mid-run, so this turn is incomplete. Any files its tools already changed are still on disk.";
+
 /**
  * The restored worker rows for one delegation call, as the transcript shows
  * them on reopen (`resultIsError`: null when no result was saved). Async
@@ -244,8 +247,7 @@ export function handleHistoryRoutes(
               error: {
                 scope: "interrupted_run",
                 headline: "A run was interrupted",
-                message:
-                  "GG Coder stopped mid-run, so this turn is incomplete. Any files its tools already changed are still on disk.",
+                message: INTERRUPTED_RUN_MESSAGE,
                 guidance: "Review the working tree, then re-send the request if you still want it.",
               },
             });

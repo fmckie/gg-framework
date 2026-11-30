@@ -27,7 +27,7 @@ import { CORPUS_UNVERIFIED_REASON, type AutopilotVerdict } from "./autopilot-ver
  *  submitted plan to review and the session is read-only, so the loop halts
  *  and hands control to the user. */
 export const AUTOPILOT_PLAN_DRAFTING_REASON =
-  "GG Coder is still drafting a plan (plan mode is active with nothing submitted). Finish or cancel the plan yourself; autopilot can't prompt a read-only session.";
+  "Kleio is still drafting a plan (plan mode is active with nothing submitted). Finish or cancel the plan yourself; autopilot can't prompt a read-only session.";
 
 /** Injected when Autopilot finds the work unchecked before its review. */
 export const AUTOPILOT_VERIFY_PROMPT =
@@ -45,8 +45,7 @@ export const AUTOPILOT_VERIFY_PROMPT =
  *  self-verify and only surface genuine user-level decisions. NEVER prepended to
  *  human-typed prompts — the sidecar applies it only at the autopilot cycle's
  *  injection sites. */
-export const AUTOPILOT_INJECTION_PREAMBLE =
-  "[Autopilot] This turn was triggered by Ken, GG Coder's automated reviewer — " +
+const AUTOPILOT_PREAMBLE_BODY =
   "not by a human, and no human is watching it land. So:\n" +
   "- Prove your work before finishing: run the tests/build or screenshot the UI. " +
   'Don\'t end on "should work" — nobody is here to catch a mistake, so verify it ' +
@@ -57,6 +56,21 @@ export const AUTOPILOT_INJECTION_PREAMBLE =
   "call, a destructive or irreversible action, a missing secret or external " +
   "access). State it plainly and stop; Ken routes it to the user.\n\n" +
   "Your instruction:";
+
+const AUTOPILOT_PREAMBLE_START = "[Autopilot] This turn was triggered by Ken, ";
+
+export const AUTOPILOT_INJECTION_PREAMBLE =
+  AUTOPILOT_PREAMBLE_START + "Kleio's automated reviewer — " + AUTOPILOT_PREAMBLE_BODY;
+
+/** The autopilot preamble `text` starts with, current or legacy; null for none. */
+export function autopilotPreambleOf(text: string): string | null {
+  if (text.startsWith(AUTOPILOT_INJECTION_PREAMBLE)) return AUTOPILOT_INJECTION_PREAMBLE;
+  // Sessions saved before the rename name the app differently but share the start and body.
+  if (!text.startsWith(AUTOPILOT_PREAMBLE_START)) return null;
+  const body = text.indexOf(AUTOPILOT_PREAMBLE_BODY, AUTOPILOT_PREAMBLE_START.length);
+  if (body === -1 || body > AUTOPILOT_PREAMBLE_START.length + 60) return null;
+  return text.slice(0, body + AUTOPILOT_PREAMBLE_BODY.length);
+}
 
 /** Prepend {@link AUTOPILOT_INJECTION_PREAMBLE} to a body destined for the build
  *  session during an autopilot cycle. Deterministic so the sidecar can compute

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Deep-sign every Mach-O binary staged for the macOS bundle BEFORE `tauri build`
-# seals + notarizes the app.
+# seals + notarizes the app. Kleio's releases run it from publish-update.mjs
+# (`pnpm --filter gg-app run publish:update`); upstream's from release.yml.
 #
 # Why: Tauri signs the app shell and the `externalBin` it knows about, but it
 # does NOT sign arbitrary Mach-O files shipped under `bundle.resources`
