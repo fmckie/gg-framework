@@ -6,7 +6,7 @@ import type {
   KenTurnPayload,
 } from "./session-manager.js";
 import { STEERING_PREFIX, buildNotificationSteeringText } from "./steering.js";
-import { frameAutopilotInjection } from "./autopilot-cycle.js";
+import { LEGACY_AUTOPILOT_INJECTION_PREAMBLE, frameAutopilotInjection } from "./autopilot-cycle.js";
 import {
   normalizeAutopilotMarkersForHistory,
   normalizeAppMarkersForHistory,
@@ -364,5 +364,13 @@ describe("extractToolImagePaths", () => {
     ["unknown text", "something else entirely", []],
   ])("%s", (_label, text, expected) => {
     expect(extractToolImagePaths(text)).toEqual(expected);
+  });
+});
+
+describe("autopilot prompts saved before the rename", () => {
+  it("are still stripped and flagged as injected", () => {
+    const row = restoreUserRow(`${LEGACY_AUTOPILOT_INJECTION_PREAMBLE}\n\nFix the failing test.`);
+    expect(row.text).toBe("Fix the failing test.");
+    expect(row.autopilotInjected).toBe(true);
   });
 });

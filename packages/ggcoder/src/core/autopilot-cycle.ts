@@ -45,8 +45,7 @@ export const AUTOPILOT_VERIFY_PROMPT =
  *  self-verify and only surface genuine user-level decisions. NEVER prepended to
  *  human-typed prompts — the sidecar applies it only at the autopilot cycle's
  *  injection sites. */
-export const AUTOPILOT_INJECTION_PREAMBLE =
-  "[Autopilot] This turn was triggered by Ken, GG Coder's automated reviewer — " +
+const AUTOPILOT_PREAMBLE_BODY =
   "not by a human, and no human is watching it land. So:\n" +
   "- Prove your work before finishing: run the tests/build or screenshot the UI. " +
   'Don\'t end on "should work" — nobody is here to catch a mistake, so verify it ' +
@@ -57,6 +56,24 @@ export const AUTOPILOT_INJECTION_PREAMBLE =
   "call, a destructive or irreversible action, a missing secret or external " +
   "access). State it plainly and stop; Ken routes it to the user.\n\n" +
   "Your instruction:";
+
+export const AUTOPILOT_INJECTION_PREAMBLE =
+  "[Autopilot] This turn was triggered by Ken, Kleio's automated reviewer — " +
+  AUTOPILOT_PREAMBLE_BODY;
+
+// Sessions saved before the rename start with this wording, so it is still recognized.
+export const LEGACY_AUTOPILOT_INJECTION_PREAMBLE =
+  "[Autopilot] This turn was triggered by Ken, GG Coder's automated reviewer — " +
+  AUTOPILOT_PREAMBLE_BODY;
+
+/** The autopilot preamble `text` starts with, current or legacy; null for none. */
+export function autopilotPreambleOf(text: string): string | null {
+  if (text.startsWith(AUTOPILOT_INJECTION_PREAMBLE)) return AUTOPILOT_INJECTION_PREAMBLE;
+  if (text.startsWith(LEGACY_AUTOPILOT_INJECTION_PREAMBLE)) {
+    return LEGACY_AUTOPILOT_INJECTION_PREAMBLE;
+  }
+  return null;
+}
 
 /** Prepend {@link AUTOPILOT_INJECTION_PREAMBLE} to a body destined for the build
  *  session during an autopilot cycle. Deterministic so the sidecar can compute

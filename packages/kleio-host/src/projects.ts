@@ -44,6 +44,7 @@ const NOT_PROJECTS: ReadonlySet<string> = new Set([
   "Library",
   "Applications",
   "GG Motion",
+  "Kleio Motion",
   // Where chats in a projects folder keep their files (CHAT_FILES_FOLDER in @kleio/coder).
   "Kleio Chat",
 ]);

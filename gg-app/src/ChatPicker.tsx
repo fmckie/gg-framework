@@ -11,7 +11,7 @@ import {
   type ChatAgentId,
   type RecentSession,
 } from "./agent";
-import { motionWorkspacePath } from "./motion-workspace";
+import { resolveMotionWorkspace } from "./motion-workspace";
 import { readableSessionTitle } from "./session-title";
 import { BackButton } from "./BackButton";
 import { ListSkeleton } from "./Skeleton";
@@ -107,10 +107,15 @@ export function ChatPicker({
       .then(async (settings) => {
         const projects = settings?.projectsRoot.trim() ?? "";
         if (!projects) throw new Error(copy.noRoot);
-        const root = mode === "motion" ? motionWorkspacePath(projects) : projects;
-        if (!cancelled) setProjectsRoot(root);
+        if (mode !== "motion") {
+          if (!cancelled) setProjectsRoot(projects);
+          await waitForReady();
+          return listSessions(projects, "all");
+        }
         await waitForReady();
-        return listSessions(root, mode === "motion" ? "motion" : "all");
+        const motion = await resolveMotionWorkspace(projects, (cwd) => listSessions(cwd, "motion"));
+        if (!cancelled) setProjectsRoot(motion.root);
+        return motion.sessions;
       })
       .then((recent) => {
         if (!cancelled) setSessions(recent);

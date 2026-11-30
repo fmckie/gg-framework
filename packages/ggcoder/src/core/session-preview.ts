@@ -2,8 +2,7 @@ import type { Message, MessageProvenance } from "@kleio/ai";
 import { NOTIFICATION_PREFIX } from "./steering.js";
 
 const COMPACTION_SUMMARY_PREFIX = "[Previous conversation summary]";
-const AUTOPILOT_PROMPT_PREFIX =
-  "[Autopilot] This turn was triggered by Ken, GG Coder's automated reviewer";
+const AUTOPILOT_PROMPT_PREFIX = "[Autopilot] This turn was triggered by Ken, ";
 const STEERING_PREFIX_START = "[The user added this while you were working";
 
 /** Extract visible text from a persisted message content value. */

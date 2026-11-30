@@ -323,7 +323,7 @@
         "flags": "giu"
       },
       "expectedOccurrences": {
-        "tracked": 1566,
+        "tracked": 1544,
         "packed": 0
       },
       "bucket": "compatibility",
@@ -4982,7 +4982,7 @@
         "flags": "gu"
       },
       "expectedOccurrences": {
-        "tracked": 2
+        "tracked": 1
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
@@ -5001,7 +5001,7 @@
         "flags": "gu"
       },
       "expectedOccurrences": {
-        "tracked": 9
+        "tracked": 3
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
@@ -5039,7 +5039,7 @@
         "flags": "gu"
       },
       "expectedOccurrences": {
-        "tracked": 10
+        "tracked": 7
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
@@ -5058,7 +5058,7 @@
         "flags": "gu"
       },
       "expectedOccurrences": {
-        "tracked": 28
+        "tracked": 10
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
@@ -5097,25 +5097,6 @@
       },
       "expectedOccurrences": {
         "tracked": 1
-      },
-      "bucket": "compatibility",
-      "owner": "Kleio framework maintainers",
-      "reason": "Reviewed OAuth/provider identifiers, persisted session source IDs, protocol names, installed-state migration references, or fixtures exercising those exact contracts; retained for mixed-version compatibility.",
-      "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
-    },
-    {
-      "id": "upstream-20260911-63179af60f80",
-      "path": "packages/ggcoder/src/core/mcp/oauth-provider.ts",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:client_name: \"GG Coder\",|client_uri: \"https://github\\.com/kenkaiii/gg-coder\",)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 2
       },
       "bucket": "compatibility",
       "owner": "Kleio framework maintainers",
@@ -5367,25 +5348,6 @@
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
       "reason": "Reviewed pinned upstream source-directory references, legacy CLI examples, implementation comments, attribution, and test/benchmark fixtures; not package-resolution dependencies.",
-      "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
-    },
-    {
-      "id": "upstream-20260911-4a2e8584b0a2",
-      "path": "packages/ggcoder/src/core/session-preview.ts",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:\"\\[Autopilot\\] This turn was triggered by Ken, GG Coder's automated reviewer\";)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 1
-      },
-      "bucket": "compatibility",
-      "owner": "Kleio framework maintainers",
-      "reason": "Reviewed OAuth/provider identifiers, persisted session source IDs, protocol names, installed-state migration references, or fixtures exercising those exact contracts; retained for mixed-version compatibility.",
       "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
     },
     {
@@ -7460,44 +7422,6 @@
       "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
     },
     {
-      "id": "upstream-20260924-51c74ef84b33",
-      "path": "packages/ggcoder/src/core/ken-context.test.ts",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:const recent = digest\\.split\\(\"## Recent activity \\(GG Coder and user\\)\"\\)\\[1\\];)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 1
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Pinned upstream text imported by the 2026-09-24 sync (3d36e760): app labels, mentor wording, source references and the upstream benchmark report. The upstream app is distinct from Kleio Desktop; this exception does not cover engine package imports.",
-      "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
-    },
-    {
-      "id": "upstream-20260924-87267067b3a2",
-      "path": "packages/ggcoder/src/core/ken-prompt.ts",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:`indexing just to finish a review\\. If indexing is genuinely needed, hand it to GG Coder, ` \\+)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 1
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Pinned upstream text imported by the 2026-09-24 sync (3d36e760): app labels, mentor wording, source references and the upstream benchmark report. The upstream app is distinct from Kleio Desktop; this exception does not cover engine package imports.",
-      "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
-    },
-    {
       "id": "packed-20260924-96590c0d3275",
       "path": "packages/ggcoder/dist/core/agents.js",
       "scope": "content",
@@ -7719,44 +7643,6 @@
       },
       "expectedOccurrences": {
         "tracked": 1
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Upstream Ken mentor wording edited upstream, kept as GG Coder so Ken's prompt names the coding agent consistently with the pinned upstream-20260911 Ken text (owner decision, 2026-10-29). Imported by the 2026-10-29 selective upstream sync (5789eabb).",
-      "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
-    },
-    {
-      "id": "upstream-20261029-fe069dd37abb",
-      "path": "packages/ggcoder/src/core/ken-context.ts",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:\"## Who you are\\\\nYou are Ken Kai, mentoring the user inside GG Coder\\. Your persona is in your system prompt\\. Below is what GG Coder and the user are working on\\.\",|\"## Your role\\\\nYou are Ken Kai in autopilot, reviewing GG Coder's just-finished turn\\. No user is in this conversation; a machine parses your reply\\. Below is the work under review\\.\",|\"ALL_CLEAR, IGNORE, or HUMAN\\), with the payload after\\. If GG Coder ended by \" \\+)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 4
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Upstream Ken mentor wording edited upstream, kept as GG Coder so Ken's prompt names the coding agent consistently with the pinned upstream-20260911 Ken text (owner decision, 2026-10-29). Imported by the 2026-10-29 selective upstream sync (5789eabb).",
-      "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
-    },
-    {
-      "id": "upstream-20261029-87267067b3a2",
-      "path": "packages/ggcoder/src/core/ken-prompt.ts",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:`PROMPT\\\\n<a runnable GG Coder prompt: a few lines, or a short bullet list when ` \\+|`known in-scope gap\\. The prompt body should tell GG Coder to fix it AND prove it ` \\+|`only if GG Coder needs it to do the work>\\\\n\\\\n` \\+|`what to do and why, never raw code to paste\\. One coherent unit of work\\. Prefer prompts that tell GG Coder ` \\+|`when GG Coder itself needs it to do the job\\. The parser reads the FIRST line ` \\+)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 5
       },
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",

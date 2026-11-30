@@ -629,3 +629,11 @@ describe("AUTOPILOT_PLAN_DRAFTING_REASON", () => {
     expect(AUTOPILOT_PLAN_DRAFTING_REASON).toMatch(/^Kleio is still drafting a plan/);
   });
 });
+
+describe("AUTOPILOT_INJECTION_PREAMBLE", () => {
+  it("names Kleio as the reviewed app", () => {
+    expect(AUTOPILOT_INJECTION_PREAMBLE).toMatch(
+      /^\[Autopilot\] This turn was triggered by Ken, Kleio's automated reviewer/,
+    );
+  });
+});
