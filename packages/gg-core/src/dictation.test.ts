@@ -347,14 +347,18 @@ function hubDictation(
   });
 }
 
+// A run reaches and leaves "downloading" only as fast as the disk: over 1 s on a loaded Windows runner.
+const DISK_WAIT = { timeout: 10_000 };
+
 /** Wait for a stopped run to end, so its files are closed before the folder goes. */
 async function settled(dictation: Dictation): Promise<void> {
   await vi.waitFor(async () => {
     expect(["absent", "ready", "failed"]).toContain((await dictation.status()).state);
-  });
+  }, DISK_WAIT);
 }
 
-describe("createDictation: getting the model ready", () => {
+// These run real downloads against the fake Hub: up to 4.8 s each on a loaded Windows runner.
+describe("createDictation: getting the model ready", { timeout: 20_000 }, () => {
   it("says absent, with the model's size, before anything has run", async () => {
     const dictation = createDictation({ cacheDir: await tempModels() });
 
@@ -391,7 +395,7 @@ describe("createDictation: getting the model ready", () => {
     first.prepare();
     await vi.waitFor(async () => {
       expect(await first.status()).toEqual({ state: "downloading", loaded: 50_000, bytes });
-    });
+    }, DISK_WAIT);
     first.dispose();
     await settled(first);
 
@@ -417,7 +421,7 @@ describe("createDictation: getting the model ready", () => {
     const clip = dictation.transcribe(seconds(3), gone.signal);
     await vi.waitFor(async () => {
       expect(await dictation.status()).toMatchObject({ state: "downloading" });
-    });
+    }, DISK_WAIT);
     gone.abort();
 
     await expect(clip).rejects.toMatchObject({ name: "AbortError" });
