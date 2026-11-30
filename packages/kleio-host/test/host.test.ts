@@ -799,7 +799,7 @@ describe("host: session tracking (frames captured with no client attached)", () 
   it("stop() waits for queued ring writes, so a slow disk cannot leave a frame in flight", async () => {
     // Windows CI: appendFile still held the ring file when the next host's
     // load() read it, and that read never returned (15 s timeout). Give this
-    // host a ring store whose writes take 300 ms and pin that stop() does not
+    // host a ring store whose writes take 2 s and pin that stop() does not
     // resolve ahead of them.
     await host.stop();
     let landed = 0;
@@ -816,8 +816,8 @@ describe("host: session tracking (frames captured with no client attached)", () 
           ...ring,
           push: (raw) => {
             const f = ring.push(raw);
-            // The real store queues the append; model a disk that takes 300 ms.
-            slowWrites.push(new Promise((r) => setTimeout(() => ((landed += 1), r()), 300)));
+            // Longer than the real sessions.json save POST /session waits for: over 300 ms on Windows CI.
+            slowWrites.push(new Promise((r) => setTimeout(() => ((landed += 1), r()), 2_000)));
             return f;
           },
           flush: async () => {
@@ -843,7 +843,8 @@ describe("host: session tracking (frames captured with no client attached)", () 
     await host.stop();
     expect(landed).toBe(slowWrites.length);
     host = await startHost();
-  });
+    // stop() waits out the 2 s writes on top of a slow runner's start-up.
+  }, 15_000);
 });
 
 describe("host: slow disk (Windows runners)", () => {
@@ -886,10 +887,15 @@ describe("host: slow disk (Windows runners)", () => {
     // The reply waits for the save, so the session survives this restart.
     expect(JSON.parse(readFileSync(join(home, "sessions.json"), "utf8"))).toContain(sid);
     sidecar.emit(sid, `data: ${JSON.stringify({ type: "text_delta", n: 1 })}`);
-    await new Promise((r) => setTimeout(r, 50));
+    // Time for a loaded runner to carry the frame to the host before it stops.
+    await new Promise((r) => setTimeout(r, 500));
+    const asked = (): number =>
+      sidecar.seen.filter((r) => r.url === `/events?session=${encodeURIComponent(sid)}`).length;
+    const before = asked();
     await host.stop();
     host = await startHost({ create: slow.createHost });
-    await new Promise((r) => setTimeout(r, 100));
+    // The sidecar drops frames nobody is listening for: wait for the restarted host's stream, not 100 ms.
+    await vi.waitFor(() => expect(asked()).toBeGreaterThan(before), { timeout: 10_000 });
     sidecar.emit(sid, `data: ${JSON.stringify({ type: "text_delta", n: 2 })}`);
     await new Promise((r) => setTimeout(r, 50));
 
