@@ -113,7 +113,10 @@ describe("WHISPER_MODEL", () => {
   });
 });
 
-describe("downloadModel", () => {
+// Real downloads write, fsync and rename files: just over 5 s each on a loaded Windows runner.
+const DOWNLOAD_TEST = { timeout: 20_000 };
+
+describe("downloadModel", DOWNLOAD_TEST, () => {
   it("fetches each file from the pinned commit, checks it, and writes the marker", async () => {
     const models = await tempModels();
     const test = twoFiles();
@@ -356,7 +359,7 @@ describe("downloadModel", () => {
   });
 });
 
-describe("verifiedOnDisk", () => {
+describe("verifiedOnDisk", DOWNLOAD_TEST, () => {
   it("is false until a download has checked the files", async () => {
     const models = await tempModels();
     const test = twoFiles();
