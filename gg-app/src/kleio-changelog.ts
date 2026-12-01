@@ -6,9 +6,10 @@ import type { ChangelogEntry } from "./changelog";
 
 export const KLEIO_CHANGELOG: ChangelogEntry[] = [
   {
-    version: "2.2.0",
-    date: "2026-11-29",
+    version: "2.3.0",
+    date: "2026-11-30",
     items: [
+      "Kleio for Mac is notarized by Apple, so the download opens without a security warning. The last places still using the old name now say Kleio, including the `Motion` folder, now `Kleio Motion`.",
       "A new look across Kleio: sessions and their panels, plan review, `Motion`, `Goals` and `Home` all share one design.",
       "`Goals` give Kleio a long-running objective. It briefs you, asks what it needs, and runs its own team of workers. When a stretch of work finishes, the Workers view shows how it ended and what was checked.",
       "`Claude Fable 5.2` replaces Fable 5.1. It costs less ($8 in, $40 out per million tokens) and offers every thinking level, `xhigh` included. A session set to Fable 5.1 moves to Anthropic's default model.",
