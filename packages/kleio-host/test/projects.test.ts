@@ -459,6 +459,8 @@ describe("project routes", () => {
     const sid = (r.body as { sessionId: string }).sessionId;
     const frame = (type: string, data: Record<string, unknown>): string =>
       `data: ${JSON.stringify({ type, data })}`;
+    // The sidecar keeps no frames: send once the host is listening.
+    await sidecar.whenListening(sid);
     sidecar.emit(sid, frame("run_start", {}));
     sidecar.emit(sid, frame("tool_call_start", { toolCallId: "t1", name: "bash", args: {} }));
     const now = async (): Promise<unknown> => {
@@ -469,7 +471,7 @@ describe("project routes", () => {
     };
     // Polled until it shows, with room for a slow CI runner.
     const until = async (done: (v: unknown) => boolean): Promise<unknown> => {
-      const deadline = Date.now() + 5_000;
+      const deadline = Date.now() + 10_000;
       let v = await now();
       while (!done(v) && Date.now() < deadline) {
         await new Promise((res) => setTimeout(res, 20));

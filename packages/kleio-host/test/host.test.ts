@@ -196,12 +196,36 @@ function call(
   });
 }
 
+/** How long to wait for work the host does in the background; the test's own timeout still bounds it. */
+const WAIT = { timeout: 10_000, interval: 20 } as const;
+
+/**
+ * The newest frame id the host has recorded for a session, from its ring file.
+ * The host runs everything a frame triggers (nudges, Live Activity, briefing)
+ * in the same step that records it, so this is "the host has handled frame n".
+ */
+function ringSeq(sessionId: string): number {
+  try {
+    const lines = readFileSync(join(home, "rings", `${sessionId}.ring`), "utf8").split("\n");
+    return Math.max(0, ...lines.filter(Boolean).map((l) => Number(l.split("\t")[0])));
+  } catch {
+    return 0;
+  }
+}
+
+async function handled(sessionId: string, seq: number): Promise<void> {
+  await vi.waitFor(() => expect(ringSeq(sessionId)).toBeGreaterThanOrEqual(seq), WAIT);
+}
+
+/** `opened` resolves once the host has taken the stream: it adds a client before replying. */
 function sse(
   path: string,
   headers: Record<string, string>,
   frames: (id: number, data: any) => boolean | void,
-): Promise<void> & { close: () => void } {
+): Promise<void> & { close: () => void; opened: Promise<void> } {
   let req: import("node:http").ClientRequest;
+  let markOpened!: () => void;
+  const opened = new Promise<void>((r) => (markOpened = r));
   const p = new Promise<void>((resolve, reject) => {
     req = httpRequest(
       {
@@ -217,6 +241,7 @@ function sse(
           res.on("end", () => reject(new Error(`${res.statusCode} ${s}`)));
           return;
         }
+        markOpened();
         let buf = "";
         res.setEncoding("utf8");
         res.on("data", (c) => {
@@ -238,8 +263,9 @@ function sse(
     );
     req.on("error", () => resolve());
     req.end();
-  }) as Promise<void> & { close: () => void };
+  }) as Promise<void> & { close: () => void; opened: Promise<void> };
   p.close = () => req.destroy();
+  p.opened = opened;
   return p;
 }
 
@@ -539,10 +565,12 @@ describe("host: pairing", () => {
       body: { code: offer.body.code, redemptionNonce: newRedemptionNonce(), label: "Will's iPad" },
     });
     expect(redeem.status).toBe(200);
-    await vi.waitFor(() =>
-      expect(pairingAlerts).toEqual([
-        { label: "Will's iPad", admin: false, host: "mini", devices: ["Bootstrap admin"] },
-      ]),
+    await vi.waitFor(
+      () =>
+        expect(pairingAlerts).toEqual([
+          { label: "Will's iPad", admin: false, host: "mini", devices: ["Bootstrap admin"] },
+        ]),
+      WAIT,
     );
   });
 
@@ -670,10 +698,11 @@ describe("host: SSE replay", () => {
     const pb = sse("/events?session=s1", H, (id, d) => {
       b.push([id, d]);
     });
-    await new Promise((r) => setTimeout(r, 150));
+    // Both clients attached and the host listening upstream: the sidecar keeps no frames.
+    await Promise.all([pa.opened, pb.opened, sidecar.whenListening("s1")]);
     for (let i = 1; i <= 5; i += 1)
       sidecar.emit("s1", `data: ${JSON.stringify({ type: "text_delta", n: i })}`);
-    await new Promise((r) => setTimeout(r, 150));
+    await vi.waitFor(() => expect([a.length, b.length]).toEqual([6, 6]), WAIT);
     pa.close();
     pb.close();
     await pa;
@@ -686,11 +715,10 @@ describe("host: SSE replay", () => {
     expect(sidecar.seen.filter((r) => r.url === "/events?session=s1")).toHaveLength(1);
 
     // Client A lost the connection after id 3; more frames flow meanwhile.
-    // Wait for the host to notice both closes so nothing else lands in a/b.
-    await new Promise((r) => setTimeout(r, 100));
+    // Both clients are closed, so nothing else lands in a/b.
     for (let i = 6; i <= 8; i += 1)
       sidecar.emit("s1", `data: ${JSON.stringify({ type: "text_delta", n: i })}`);
-    await new Promise((r) => setTimeout(r, 100));
+    await handled("s1", 9);
     const resumed: number[] = [];
     const pr = sse("/events?session=s1", { ...H, "last-event-id": "3" }, (id) => {
       resumed.push(id);
@@ -707,9 +735,9 @@ describe("host: SSE replay", () => {
     const p = sse("/events?session=s2", H, (id) => {
       got.push(id);
     });
-    await new Promise((r) => setTimeout(r, 150));
+    await Promise.all([p.opened, sidecar.whenListening("s2")]);
     for (let i = 1; i <= 4; i += 1) sidecar.emit("s2", `data: {"type":"text_delta","n":${i}}`);
-    await new Promise((r) => setTimeout(r, 150));
+    await vi.waitFor(() => expect(got).toHaveLength(5), WAIT);
     p.close();
     await p;
     expect(got).toEqual([1, 2, 3, 4, 5]);
@@ -730,9 +758,9 @@ describe("host: SSE replay", () => {
     const admin = await pairAdmin();
     const H = { [DEVICE_TOKEN_HEADER]: admin.token };
     const p = sse("/events?session=s3", H, () => {});
-    await new Promise((r) => setTimeout(r, 150));
+    await Promise.all([p.opened, sidecar.whenListening("s3")]);
     for (let i = 1; i <= 60; i += 1) sidecar.emit("s3", `data: {"type":"text_delta","n":${i}}`);
-    await new Promise((r) => setTimeout(r, 200));
+    await handled("s3", 61);
     p.close();
     await p;
     const seen: any[] = [];
@@ -758,10 +786,11 @@ describe("host: session tracking (frames captured with no client attached)", () 
     expect(sid).toMatch(/^created-/);
 
     // No client ever attached. The sidecar streams; the proxy must be listening.
-    await new Promise((r) => setTimeout(r, 50));
+    await sidecar.whenListening(sid);
     for (let i = 1; i <= 3; i += 1)
       sidecar.emit(sid, `data: ${JSON.stringify({ type: "text_delta", n: i })}`);
-    await new Promise((r) => setTimeout(r, 50));
+    await handled(sid, 4); // ready + 3
+    const tapsBefore = sidecar.opened(sid);
 
     // Proxy redeploy mid-run: the sidecar keeps streaming meanwhile. stop() must
     // not wait for keep-alive sockets to drain; that is what made this time out
@@ -773,10 +802,10 @@ describe("host: session tracking (frames captured with no client attached)", () 
     for (let i = 4; i <= 6; i += 1)
       sidecar.emit(sid, `data: ${JSON.stringify({ type: "text_delta", n: i })}`);
     host = await startHost();
-    await new Promise((r) => setTimeout(r, 100));
+    // The restarted host's own stream, not the old one still closing.
+    await sidecar.whenListening(sid, tapsBefore);
     for (let i = 7; i <= 9; i += 1)
       sidecar.emit(sid, `data: ${JSON.stringify({ type: "text_delta", n: i })}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     // First-ever client attach, resuming from the beginning.
     const got: any[] = [];
@@ -791,10 +820,7 @@ describe("host: session tracking (frames captured with no client attached)", () 
     // restart can never recover; everything else must be there, in order.
     expect(ns).toEqual([1, 2, 3, 7, 8, 9]);
     expect(got.filter((x) => x.type === "ready").length).toBeGreaterThanOrEqual(2);
-    // A full host stop + start plus four fixed sleeps: ~300 ms here, but a
-    // loaded Windows CI runner has crossed vitest's default 5 s once. The
-    // stop() latency assertion above is the real guard; this is headroom.
-  }, 15_000);
+  });
 
   it("stop() waits for queued ring writes, so a slow disk cannot leave a frame in flight", async () => {
     // Windows CI: appendFile still held the ring file when the next host's
@@ -834,26 +860,25 @@ describe("host: session tracking (frames captured with no client attached)", () 
     const H = { [DEVICE_TOKEN_HEADER]: admin.token };
     const created = await call("POST", "/session", { headers: H, body: { mode: "chat" } });
     const sid = created.body.sessionId as string;
-    await new Promise((r) => setTimeout(r, 50));
+    await sidecar.whenListening(sid);
     for (let i = 1; i <= 3; i += 1)
       sidecar.emit(sid, `data: ${JSON.stringify({ type: "text_delta", n: i })}`);
-    await new Promise((r) => setTimeout(r, 30));
+    await vi.waitFor(() => expect(slowWrites.length).toBeGreaterThanOrEqual(4), WAIT); // ready + 3 deltas
     expect(landed).toBe(0);
-    expect(slowWrites.length).toBeGreaterThanOrEqual(3); // ready + 3 deltas
     await host.stop();
     expect(landed).toBe(slowWrites.length);
     host = await startHost();
-    // stop() waits out the 2 s writes on top of a slow runner's start-up.
-  }, 15_000);
+  });
 });
 
 describe("host: slow disk (Windows runners)", () => {
   /**
    * A copy of the host (and its device-registry/atomicWrite) whose every disk
    * write takes `ms` — a Windows runner scanning each new file. Rings are the
-   * harness's own and stay fast.
+   * harness's own and stay fast. `hold`: writes to paths it matches also wait
+   * for `until`, so a test can keep one save open as long as it needs.
    */
-  async function slowModules(ms: number) {
+  async function slowModules(ms: number, hold?: { match: RegExp; until: Promise<void> }) {
     vi.resetModules();
     vi.doMock("node:fs/promises", async (importOriginal) => {
       const real = await importOriginal<typeof import("node:fs/promises")>();
@@ -861,6 +886,7 @@ describe("host: slow disk (Windows runners)", () => {
         ...real,
         writeFile: async (...args: Parameters<typeof real.writeFile>) => {
           await new Promise((r) => setTimeout(r, ms));
+          if (hold && hold.match.test(String(args[0]))) await hold.until;
           return real.writeFile(...args);
         },
       };
@@ -876,28 +902,33 @@ describe("host: slow disk (Windows runners)", () => {
     // the sessions.json write before tapping the session's stream, so frames
     // sent in the meantime were lost; and a restart before that write landed
     // forgot the session.
-    const slow = await slowModules(300);
+    let release!: () => void;
+    const saveHeld = new Promise<void>((r) => (release = r));
+    const slow = await slowModules(300, { match: /[\\/]sessions\.json\.tmp-/, until: saveHeld });
     await host.stop();
     host = await startHost({ create: slow.createHost });
     const admin = await pairAdmin();
     const H = { [DEVICE_TOKEN_HEADER]: admin.token };
 
-    const created = await call("POST", "/session", { headers: H, body: { mode: "chat" } });
-    const sid = created.body.sessionId as string;
+    // The sessions.json save is held open: the host must tap the new session's
+    // stream without waiting for it, and keep what arrives meanwhile.
+    const creating = call("POST", "/session", { headers: H, body: { mode: "chat" } });
+    await vi.waitFor(() => expect(sidecar.createdBodies.size).toBe(1), WAIT);
+    const sid = [...sidecar.createdBodies.keys()][0]!;
+    await vi.waitFor(() => expect(sidecar.opened(sid)).toBe(1), WAIT);
+    sidecar.emit(sid, `data: ${JSON.stringify({ type: "text_delta", n: 1 })}`);
+    await handled(sid, 2); // ready + 1, while the save is still open
+    release();
+    const created = await creating;
+    expect(created.body.sessionId).toBe(sid);
     // The reply waits for the save, so the session survives this restart.
     expect(JSON.parse(readFileSync(join(home, "sessions.json"), "utf8"))).toContain(sid);
-    sidecar.emit(sid, `data: ${JSON.stringify({ type: "text_delta", n: 1 })}`);
-    // Time for a loaded runner to carry the frame to the host before it stops.
-    await new Promise((r) => setTimeout(r, 500));
-    const asked = (): number =>
-      sidecar.seen.filter((r) => r.url === `/events?session=${encodeURIComponent(sid)}`).length;
-    const before = asked();
+    const before = sidecar.opened(sid);
     await host.stop();
     host = await startHost({ create: slow.createHost });
-    // The sidecar drops frames nobody is listening for: wait for the restarted host's stream, not 100 ms.
-    await vi.waitFor(() => expect(asked()).toBeGreaterThan(before), { timeout: 10_000 });
+    // The sidecar drops frames nobody is listening for: wait for the restarted host's stream.
+    await sidecar.whenListening(sid, before);
     sidecar.emit(sid, `data: ${JSON.stringify({ type: "text_delta", n: 2 })}`);
-    await new Promise((r) => setTimeout(r, 50));
 
     const got: any[] = [];
     await sse(`/events?session=${sid}`, { ...H, "last-event-id": "0" }, (_id, d) => {
@@ -905,7 +936,7 @@ describe("host: slow disk (Windows runners)", () => {
       return got.filter((x) => x.type === "text_delta").length >= 2;
     });
     expect(got.filter((x) => x.type === "text_delta").map((x) => x.n)).toEqual([1, 2]);
-  }, 15_000);
+  });
 
   it("stop() waits for a lastSeen write it started, so nothing is still writing after it returns", async () => {
     // Seen on ubuntu-latest: ENOTEMPTY removing secure/ after stop(), because
@@ -933,7 +964,7 @@ describe("host: slow disk (Windows runners)", () => {
       saved.devices.find((d: { deviceId: string }) => d.deviceId === admin.deviceId).lastSeen,
     ).toBeTruthy();
     host = await startHost();
-  }, 15_000);
+  });
 });
 
 describe("host: routine sessions (created by the sidecar, never through the proxy)", () => {
@@ -945,14 +976,10 @@ describe("host: routine sessions (created by the sidecar, never through the prox
     // Nobody is attached. The sidecar drops frames nobody is listening for, so wait
     // until the host's poll has tapped the session (a fixed 500 ms lost all three on
     // Windows CI), then emit while still unattached.
-    await vi.waitFor(
-      () =>
-        expect(sidecar.seen.some((r) => r.url === "/events?session=routine-session-A")).toBe(true),
-      { timeout: 10_000 },
-    );
+    await sidecar.whenListening("routine-session-A");
     for (const n of [1, 2, 3])
       sidecar.emit("routine-session-A", `data: ${JSON.stringify({ type: "text_delta", n })}`);
-    await new Promise((r) => setTimeout(r, 100));
+    await handled("routine-session-A", 4); // ready + 3, recorded with nobody attached
     // A device that attaches later, from the beginning, gets the whole thing.
     const got: any[] = [];
     await sse(`/events?session=routine-session-A`, { ...H, "last-event-id": "0" }, (_id, d) => {
@@ -967,10 +994,9 @@ describe("host: routine sessions (created by the sidecar, never through the prox
         expect(JSON.parse(readFileSync(join(home, "sessions.json"), "utf8"))).toContain(
           "routine-session-A",
         ),
-      { timeout: 10_000 },
+      WAIT,
     );
-    // Both waits are on the host, not fixed sleeps; room for a slow runner to finish them.
-  }, 20_000);
+  });
 
   it("a poll still in flight when the host stops does nothing once it lands — the next host owns the sessions", async () => {
     // Windows CI: the poll start() kicks off answered AFTER stop(); the dead
@@ -979,13 +1005,21 @@ describe("host: routine sessions (created by the sidecar, never through the prox
     sidecar.routinesDelayMs = 300;
     sidecar.routineSessions["rtn-late"] = "routine-session-C";
     const dead = host;
+    const polls = (): number => sidecar.seen.filter((r) => r.url === "/routines").length;
+    const pollsBefore = polls(); // the dead host's start-time poll is one of these
     await host.stop(); // its start-time poll is still waiting on the sidecar
     host = await startHost(); // new host: its own poll also sees rtn-late
-    await new Promise((r) => setTimeout(r, 600)); // both polls have landed
+    // The live host's poll has tracked the session...
+    await sidecar.whenListening("routine-session-C");
+    await vi.waitFor(() => expect(polls()).toBeGreaterThan(pollsBefore), WAIT);
+    // ...and both held answers (300 ms each) have reached their hosts: a dead
+    // host's tap, if any, would follow at once. A fixed wait, since it checks
+    // for something that must not happen.
+    await new Promise((r) => setTimeout(r, 600));
     const admin = await pairAdmin();
     const H = { [DEVICE_TOKEN_HEADER]: admin.token };
     sidecar.emit("routine-session-C", `data: ${JSON.stringify({ type: "text_delta", n: 1 })}`);
-    await new Promise((r) => setTimeout(r, 100));
+    await handled("routine-session-C", 2);
     // Exactly one upstream tap on the session: the live host's.
     const taps = sidecar.seen.filter((r) => r.url.includes("routine-session-C"));
     expect(taps).toHaveLength(1);
@@ -1001,8 +1035,11 @@ describe("host: routine sessions (created by the sidecar, never through the prox
   it("wakes right after a routine that is due before the next poll, so the first frames are not missed", async () => {
     // Poll is 200 ms in tests; the routine is due in 60 ms. Its session must be
     // tracked well before the next scheduled poll.
+    const polls = (): number => sidecar.seen.filter((r) => r.url === "/routines").length;
+    const pollsBefore = polls();
     sidecar.routines.push({ id: "rtn-soon", nextRunAt: Date.now() + 60 });
-    await new Promise((r) => setTimeout(r, 250)); // one poll: sees "due soon", arms the wake
+    // One poll sees "due soon" and arms the wake.
+    await vi.waitFor(() => expect(polls()).toBeGreaterThan(pollsBefore), WAIT);
     sidecar.routineSessions["rtn-soon"] = "routine-session-B";
     // Wake fires at ~due+250ms from the poll that saw it; the next regular poll
     // is at +200ms anyway. Either way, well under a second.
@@ -1013,10 +1050,7 @@ describe("host: routine sessions (created by the sidecar, never through the prox
         return [];
       }
     };
-    const deadline = Date.now() + 1_000;
-    while (Date.now() < deadline && !trackedNow().includes("routine-session-B"))
-      await new Promise((r) => setTimeout(r, 20));
-    expect(trackedNow()).toContain("routine-session-B");
+    await vi.waitFor(() => expect(trackedNow()).toContain("routine-session-B"), WAIT);
   });
 });
 
@@ -1048,20 +1082,20 @@ describe("host: APNs nudge", () => {
     // A session the sidecar streams into with nobody attached.
     const created = await call("POST", "/session", { headers: A, body: { mode: "code" } });
     const sid = created.body.sessionId as string;
-    await new Promise((r) => setTimeout(r, 50));
+    await sidecar.whenListening(sid);
     sidecar.emit(sid, `data: ${JSON.stringify({ type: "text_delta", n: 1 })}`);
     sidecar.emit(sid, `data: ${JSON.stringify({ type: "run_end", runState: "idle" })}`);
-    await new Promise((r) => setTimeout(r, 50));
-    expect(nudges).toEqual([{ sessionId: sid, devices: ["Phone"] }]);
+    await vi.waitFor(() => expect(nudges).toEqual([{ sessionId: sid, devices: ["Phone"] }]), WAIT);
 
     // Someone watching: no nudge.
     const got: any[] = [];
     const stream = sse(`/events?session=${sid}`, A, (_id, d) => {
       got.push(d);
     });
-    await new Promise((r) => setTimeout(r, 50));
+    await stream.opened;
     sidecar.emit(sid, `data: ${JSON.stringify({ type: "run_end", runState: "idle" })}`);
-    await new Promise((r) => setTimeout(r, 50));
+    // The host decides on the nudge in the same step it sends the frame on.
+    await vi.waitFor(() => expect(got.filter((d) => d.type === "run_end")).toHaveLength(1), WAIT);
     expect(nudges).toHaveLength(1);
     stream.close();
 
@@ -1103,42 +1137,49 @@ describe("host: Live Activity", () => {
     const P = { [DEVICE_TOKEN_HEADER]: phone.value.token };
     const created = await call("POST", "/session", { headers: A, body: { mode: "code" } });
     const sid = created.body.sessionId as string;
-    await tick(50);
+    await sidecar.whenListening(sid);
     const emit = (type: string, data: Record<string, unknown> = {}): void =>
       sidecar.emit(sid, `data: ${JSON.stringify({ type, data })}`);
     emit("run_start", { text: "go" });
-    await tick();
+    await handled(sid, 2);
     expect(livePushes).toHaveLength(0); // nothing registered yet
     const token = "ef".repeat(32);
     await call("POST", "/kleio/live-activity", {
       headers: P,
       body: { sessionId: sid, token, env: "sandbox" },
     });
-    await tick(20);
-    expect(livePushes.map((p) => `${p.event}:${String(p.line)}:${p.priority}`)).toEqual([
-      "update:Thinking…:10",
-    ]);
+    await vi.waitFor(
+      () =>
+        expect(livePushes.map((p) => `${p.event}:${String(p.line)}:${p.priority}`)).toEqual([
+          "update:Thinking…:10",
+        ]),
+      WAIT,
+    );
     // An attached app changes nothing: the host is the single source of truth.
     const stream = sse(`/events?session=${sid}`, A, () => false);
-    await tick(50);
+    await stream.opened;
     emit("text_delta", { text: "streaming…" });
     emit("tool_call_start", { toolCallId: "c1", name: "bash" }); // inside the 5 s window
     emit("ask_user", { id: "q1", questions: [{ question: "Ship it?" }] });
     emit("ask_user_done", { id: "q1" });
     emit("agent_done", { totalTurns: 1 }); // the run goes on: not the end
     emit("run_end", { failed: false });
-    await tick(100);
+    await vi.waitFor(
+      () =>
+        expect(livePushes.map((p) => `${p.event}:${String(p.line)}:${p.priority}`)).toEqual([
+          "update:Thinking…:10",
+          "update:Needs your help:10",
+          "update:Back to work:10",
+          "end:Done:10",
+        ]),
+      WAIT,
+    );
     stream.close();
-    expect(livePushes.map((p) => `${p.event}:${String(p.line)}:${p.priority}`)).toEqual([
-      "update:Thinking…:10",
-      "update:Needs your help:10",
-      "update:Back to work:10",
-      "end:Done:10",
-    ]);
     expect(livePushes.every((p) => p.token === token)).toBe(true);
     // The token is spent.
     emit("run_start");
-    await tick(50);
+    await handled(sid, 9);
+    await tick(50); // nothing more may be pushed
     expect(livePushes).toHaveLength(4);
   });
 
@@ -1150,7 +1191,7 @@ describe("host: Live Activity", () => {
     const P = { [DEVICE_TOKEN_HEADER]: phone.value.token };
     const created = await call("POST", "/session", { headers: A, body: { mode: "code" } });
     const sid = created.body.sessionId as string;
-    await tick(50);
+    await sidecar.whenListening(sid);
     await call("POST", "/kleio/live-activity", {
       headers: P,
       body: { sessionId: sid, token: "cd".repeat(32), env: "sandbox" },
@@ -1164,7 +1205,10 @@ describe("host: Live Activity", () => {
         { id: "f", question: "Which?", kind: "choice", options: [{ label: "a" }, { label: "b" }] },
       ],
     });
-    await tick(50);
+    await vi.waitFor(
+      () => expect(livePushes.some((p) => p.state.phase === "needsYou")).toBe(true),
+      WAIT,
+    );
     const asked = livePushes.find((p) => p.state.phase === "needsYou");
     const key = String(asked?.state.askKey);
     expect(asked?.state.options).toEqual(["a", "b"]);
@@ -1224,14 +1268,14 @@ describe("host: Live Activity", () => {
       body: { mode: "code" },
     });
     const sid = created.body.sessionId as string;
-    await tick(50);
+    await sidecar.whenListening(sid);
     sidecar.emit(
       sid,
       `data: ${JSON.stringify({ type: "ask_user", data: { id: "q1", questions: [{ question: "Ship it?" }] } })}`,
     );
-    await tick(80);
+    // The plain notification goes once the live alert has been tried.
+    await vi.waitFor(() => expect(nudges).toEqual([{ sessionId: sid, devices: ["Phone"] }]), WAIT);
     expect(livePushes).toHaveLength(0);
-    expect(nudges).toEqual([{ sessionId: sid, devices: ["Phone"] }]);
   });
 
   it("an ask uses the live alert (push-to-start) when it can, and then sends no plain notification", async () => {
@@ -1252,13 +1296,14 @@ describe("host: Live Activity", () => {
       body: { mode: "code", cwd: "/Users/x/projects/my-app" },
     });
     const sid = created.body.sessionId as string;
-    await tick(50);
+    await sidecar.whenListening(sid);
     sidecar.emit(sid, `data: ${JSON.stringify({ type: "run_start", data: {} })}`);
     sidecar.emit(
       sid,
       `data: ${JSON.stringify({ type: "ask_user", data: { id: "q1", questions: [{ question: "Ship it?" }] } })}`,
     );
-    await tick(80);
+    await vi.waitFor(() => expect(livePushes).toHaveLength(1), WAIT);
+    await tick(80); // no plain notification may follow
     expect(nudges).toHaveLength(0);
     expect(livePushes).toHaveLength(1);
     expect(livePushes[0]).toMatchObject({
@@ -1275,7 +1320,7 @@ describe("host: Live Activity", () => {
 describe("host: notifications that quote nothing (/kleio/notifications)", () => {
   const tick = (ms = 60): Promise<void> => new Promise((r) => setTimeout(r, ms));
   /** Poll for work the host does in the background (slow CI runners outlast a fixed pause). */
-  const until = async (check: () => boolean, ms = 5000): Promise<void> => {
+  const until = async (check: () => boolean, ms = 10_000): Promise<void> => {
     const t = Date.now();
     while (!check()) {
       if (Date.now() - t > ms) throw new Error("timed out waiting");
@@ -1337,7 +1382,7 @@ describe("host: notifications that quote nothing (/kleio/notifications)", () => 
       body: { mode: "code", cwd: "/Users/x/projects/my-app" },
     });
     const sid = created.body.sessionId as string;
-    await tick(50);
+    await sidecar.whenListening(sid);
     const emit = (type: string, data: Record<string, unknown> = {}): void =>
       sidecar.emit(sid, `data: ${JSON.stringify({ type, data })}`);
     emit("run_start");
@@ -1352,7 +1397,8 @@ describe("host: notifications that quote nothing (/kleio/notifications)", () => 
         },
       ],
     });
-    await tick(80);
+    await vi.waitFor(() => expect(livePushes).toHaveLength(1), WAIT);
+    await tick(80); // and only the one
     // The lock screen says a question is waiting, and whose, but not what it asks.
     expect(livePushes).toHaveLength(1);
     expect(livePushes[0]).toMatchObject({
@@ -1405,12 +1451,12 @@ describe("host: Brief me (POST /kleio/brief)", () => {
       body: { mode: "code", cwd: "/Users/me/projects/gg-framework" },
     });
     const sid = created.body.sessionId as string;
-    await tick(50);
+    await sidecar.whenListening(sid);
     const emit = (type: string, data: Record<string, unknown> = {}): void =>
       sidecar.emit(sid, `data: ${JSON.stringify({ type, data })}`);
     emit("run_start", { text: "go" });
     emit("tool_call_start", { toolCallId: "c1", name: "bash" });
-    await tick();
+    await handled(sid, 3);
     let b = await call("POST", "/kleio/brief", { headers: P, body: {} });
     expect(b.status).toBe(200);
     expect(b.body.spoken).toBe(
@@ -1419,7 +1465,7 @@ describe("host: Brief me (POST /kleio/brief)", () => {
 
     emit("error", { message: "429", headline: "Claude usage limit reached." });
     emit("run_end", { failed: true });
-    await tick();
+    await handled(sid, 5);
     // Asked again straight after: the same news, plus the failure.
     b = await call("POST", "/kleio/brief", { headers: A, body: {} });
     expect(b.body.spoken).toBe(
@@ -1624,13 +1670,13 @@ describe("host: Talk to Kleio (/kleio/voice)", () => {
       body: { mode: "code", cwd: "/Users/me/projects/api" },
     });
     const sid = created.body.sessionId as string;
-    await new Promise((r) => setTimeout(r, 50));
+    await sidecar.whenListening(sid);
     const emit = (type: string, data: Record<string, unknown> = {}): void =>
       sidecar.emit(sid, `data: ${JSON.stringify({ type, data })}`);
     emit("run_start", { text: "go" });
     emit("error", { message: "x", headline: "Claude usage limit reached." });
     emit("run_end", { failed: true });
-    await new Promise((r) => setTimeout(r, 60));
+    await handled(sid, 4);
 
     expect((await postSdp("/kleio/voice/call", OFFER, A)).status).toBe(201);
     const b = await call("POST", "/kleio/brief", { headers: A, body: {} });
@@ -1709,7 +1755,7 @@ describe("host: home thread (GET /kleio/home)", () => {
   const settle = (ms = 50): Promise<void> => new Promise((r) => setTimeout(r, ms));
   const homeJson = (): any => JSON.parse(readFileSync(join(home, "home.json"), "utf8"));
   /** Poll for work the host does in the background (slow CI runners outlast a fixed pause). */
-  const until = async (check: () => boolean, ms = 5000): Promise<void> => {
+  const until = async (check: () => boolean, ms = 10_000): Promise<void> => {
     const t = Date.now();
     while (!check()) {
       if (Date.now() - t > ms) throw new Error("timed out waiting");
@@ -1729,8 +1775,10 @@ describe("host: home thread (GET /kleio/home)", () => {
   };
   const posts = (sc: FakeSidecar): number =>
     sc.seen.filter((s) => s.method === "POST" && s.url === "/session").length;
-  const runEnd = (sid: string): void =>
+  const runEnd = async (sid: string): Promise<void> => {
+    await sidecar.whenListening(sid);
     sidecar.emit(sid, `data: ${JSON.stringify({ type: "run_end", runState: "idle" })}`);
+  };
 
   /** A transcript file on disk, so a resume is attempted rather than skipped. */
   function transcript(name: string): string {
@@ -1798,7 +1846,7 @@ describe("host: home thread (GET /kleio/home)", () => {
     const sid = (
       await call("GET", "/kleio/home", { headers: { [DEVICE_TOKEN_HEADER]: admin.token } })
     ).body.sessionId as string;
-    await settle(); // the home session's upstream is live, so it is in `live`
+    await sidecar.whenListening(sid); // the home session's upstream is live, so it is in `live`
     const health = await call("GET", "/kleio/health");
     expect(health.status).toBe(200);
     expect(JSON.stringify(health.body)).not.toContain(sid);
@@ -1808,11 +1856,10 @@ describe("host: home thread (GET /kleio/home)", () => {
     const admin = await pairAdmin();
     const H = { [DEVICE_TOKEN_HEADER]: admin.token };
     const sid = (await call("GET", "/kleio/home", { headers: H })).body.sessionId as string;
-    await settle();
 
     // First message written: the path exists now; learnt with nobody attached.
     sidecar.sessions.set(sid, "/t/first.jsonl");
-    runEnd(sid);
+    await runEnd(sid);
     await recorded("/t/first.jsonl");
     expect((await call("GET", "/kleio/home", { headers: H })).body.sessionPath).toBe(
       "/t/first.jsonl",
@@ -1821,15 +1868,15 @@ describe("host: home thread (GET /kleio/home)", () => {
     // Compaction moved it, while a device is watching (the APNs nudge is
     // gated on nobody watching; this must not be).
     const stream = sse(`/events?session=${sid}`, H, () => {});
-    await settle();
+    await stream.opened;
     sidecar.sessions.set(sid, "/t/compacted.jsonl");
-    runEnd(sid);
+    await runEnd(sid);
     await recorded("/t/compacted.jsonl");
     stream.close();
 
     // An empty answer never replaces a known path.
     sidecar.sessions.set(sid, "");
-    runEnd(sid);
+    await runEnd(sid);
     await settle();
     expect(homeJson().sessionPath).toBe("/t/compacted.jsonl");
   });
@@ -1839,9 +1886,8 @@ describe("host: home thread (GET /kleio/home)", () => {
     const H = { [DEVICE_TOKEN_HEADER]: admin.token };
     const path = transcript("home.jsonl");
     const old = (await call("GET", "/kleio/home", { headers: H })).body.sessionId as string;
-    await settle();
     sidecar.sessions.set(old, path);
-    runEnd(old);
+    await runEnd(old);
     await recorded(path);
 
     await restartSidecarAndHost();
@@ -1863,9 +1909,8 @@ describe("host: home thread (GET /kleio/home)", () => {
     const H = { [DEVICE_TOKEN_HEADER]: admin.token };
     const path = transcript("broken.jsonl");
     const old = (await call("GET", "/kleio/home", { headers: H })).body.sessionId as string;
-    await settle();
     sidecar.sessions.set(old, path);
-    runEnd(old);
+    await runEnd(old);
     await recorded(path);
 
     await restartSidecarAndHost();
@@ -1886,9 +1931,8 @@ describe("host: home thread (GET /kleio/home)", () => {
     const P = { [DEVICE_TOKEN_HEADER]: phone.value.token }; // not admin
     const path = transcript("old.jsonl");
     const old = (await call("GET", "/kleio/home", { headers: P })).body.sessionId as string;
-    await settle();
     sidecar.sessions.set(old, path);
-    runEnd(old);
+    await runEnd(old);
     // Recorded first, so "not resumed" below is about /kleio/home/new.
     await recorded(path);
 
@@ -2050,7 +2094,7 @@ describe("host: saved chats and code sessions (GET /kleio/sessions)", () => {
 
 describe("host: chats started by voice (POST /kleio/chats)", () => {
   const settle = (ms = 50): Promise<void> => new Promise((r) => setTimeout(r, ms));
-  const until = async (check: () => boolean, ms = 5000): Promise<void> => {
+  const until = async (check: () => boolean, ms = 10_000): Promise<void> => {
     const t = Date.now();
     while (!check()) {
       if (Date.now() - t > ms) throw new Error("timed out waiting");
@@ -2060,8 +2104,10 @@ describe("host: chats started by voice (POST /kleio/chats)", () => {
   const projects = (): string => join(home, "projects");
   const posts = (): number =>
     sidecar.seen.filter((s) => s.method === "POST" && s.url === "/session").length;
-  const runEnd = (sid: string): void =>
+  const runEnd = async (sid: string): Promise<void> => {
+    await sidecar.whenListening(sid);
     sidecar.emit(sid, `data: ${JSON.stringify({ type: "run_end", runState: "idle" })}`);
+  };
 
   async function withRoots(): Promise<Record<string, string>> {
     await host.stop();
@@ -2160,8 +2206,7 @@ describe("host: chats started by voice (POST /kleio/chats)", () => {
   it("a run end with nobody watching sends a named nudge", async () => {
     const H = await withRoots();
     const id = await startOne(H, "/t/r.jsonl");
-    await settle();
-    runEnd(id);
+    await runEnd(id);
     await until(() => nudges.some((n) => n.sessionId === id));
     expect(nudgeText.get(id)).toMatchObject({ kind: "finished", name: "Research heat pumps" });
   });
@@ -2208,8 +2253,7 @@ describe("host: chats started by voice (POST /kleio/chats)", () => {
   it("removing an idle started chat releases it, then forwards", async () => {
     const H = await withRoots();
     const id = await startOne(H, "/t/r.jsonl");
-    await settle();
-    runEnd(id);
+    await runEnd(id);
     await until(() => nudges.some((n) => n.sessionId === id));
     const r = await call("POST", "/sessions/delete", { headers: H, body: { path: "/t/r.jsonl" } });
     expect(r.status).toBe(200);

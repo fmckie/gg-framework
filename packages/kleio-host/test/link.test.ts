@@ -3,7 +3,7 @@ import { createServer, request as httpRequest, type Server } from "node:http";
 import { connect, createServer as createNetServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeviceRegistry, type DeviceRegistry } from "../src/device-registry.js";
 import { createFileKeychain, generateMasterKey } from "../src/file-keychain.js";
 import { createHost, DEVICE_TOKEN_HEADER, type Host } from "../src/host.js";
@@ -83,9 +83,15 @@ afterEach(async () => {
 function exchange(
   port: number,
   parts: readonly (string | Buffer)[],
-  options: { gapMs?: number; waitMs?: number; end?: boolean } = {},
+  options: {
+    gapMs?: number;
+    waitMs?: number;
+    end?: boolean;
+    /** Told everything read so far, as it arrives. */
+    received?: (text: string) => void;
+  } = {},
 ): Promise<{ text: string; closed: boolean }> {
-  const { gapMs = 0, waitMs = 3000, end = false } = options;
+  const { gapMs = 0, waitMs = 3000, end = false, received } = options;
   return new Promise((resolve) => {
     const socket = connect(port, "127.0.0.1");
     let text = "";
@@ -98,7 +104,10 @@ function exchange(
       resolve({ text, closed });
     };
     const timer = setTimeout(() => finish(false), waitMs);
-    socket.on("data", (d: Buffer) => (text += d.toString("latin1")));
+    socket.on("data", (d: Buffer) => {
+      text += d.toString("latin1");
+      received?.(text);
+    });
     socket.on("close", () => finish(true));
     socket.on("error", () => {});
     socket.on("connect", () => {
@@ -366,8 +375,10 @@ describe("the link listener", () => {
       expect(closed).toBe(true);
       expect(text).toBe("");
       expect(seen).toEqual([]);
-      await sleep(20);
-      expect(logs.some((l) => l.includes(why))).toBe(true);
+      // The listener logs as it closes; the client can see the close first.
+      await vi.waitFor(() => expect(logs.some((l) => l.includes(why))).toBe(true), {
+        timeout: 10_000,
+      });
       expect(logs.join("\n")).not.toContain(SECRET);
       expect(logs.join("\n")).not.toContain("w".repeat(43));
     });
@@ -624,9 +635,9 @@ describe("the link in the host", () => {
     });
   });
 
-  /** Waits until `check` holds, for up to 2 s. */
+  /** Waits until `check` holds, for up to 10 s. */
   async function until(check: () => boolean | Promise<boolean>): Promise<void> {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 500; i++) {
       if (await check()) return;
       await new Promise((r) => setTimeout(r, 20));
     }
@@ -797,12 +808,14 @@ describe("the link in the host", () => {
 
   it("closes the link's connections when it stops, kept-alive ones too", async () => {
     const { host, linkPort } = await linkHost();
+    let soFar = "";
     const open = exchange(
       linkPort,
       [`${preamble(KEY_A)}GET /kleio/health HTTP/1.1\r\nhost: link.kleio.invalid\r\n\r\n`],
-      { waitMs: 5000 },
+      { waitMs: 5000, received: (text) => (soFar = text) },
     );
-    await sleep(200);
+    // Answered and kept alive: the connection stop() must close.
+    await vi.waitFor(() => expect(soFar).toContain("HTTP/1.1 200"), { timeout: 10_000 });
     const since = Date.now();
     await host.stop();
     const { text, closed } = await open;
@@ -930,7 +943,9 @@ describe("the link in the host", () => {
     const { code } = await offer(apiPort, admin.token);
     const held = asker(linkPort, KEY_A, redeemBody(code, "iPhone"))();
     await expect
-      .poll(async () => JSON.parse(await pairState(apiPort, admin.token)).claim?.label)
+      .poll(async () => JSON.parse(await pairState(apiPort, admin.token)).claim?.label, {
+        timeout: 10_000,
+      })
       .toBe("iPhone");
     expect((await decide(apiPort, admin.token, { allow: true })).status).toBe(200);
     const paired = await held;

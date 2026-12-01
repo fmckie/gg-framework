@@ -196,15 +196,18 @@ const settle = (ms = 60): Promise<void> => new Promise((r) => setTimeout(r, ms))
  * closing at run_end. Slow CI runners outlast a fixed pause. Checks that
  * something did NOT happen keep a fixed settle().
  */
-async function until(check: () => boolean | Promise<boolean>, ms = 5000): Promise<void> {
+async function until(check: () => boolean | Promise<boolean>, ms = 10_000): Promise<void> {
   const t = Date.now();
   while (!(await check())) {
     if (Date.now() - t > ms) throw new Error("timed out waiting");
     await settle(20);
   }
 }
-const frame = (sid: string, type: string, data: unknown = {}): void =>
+/** A frame from the session's run, sent once the host is listening (the sidecar keeps none). */
+async function frame(sid: string, type: string, data: unknown = {}): Promise<void> {
+  await sidecar.whenListening(sid);
   sidecar.emit(sid, `data: ${JSON.stringify({ type, data })}`);
+}
 const blobCreates = (): any[] => sidecar.creates.filter((c) => c.persona);
 
 async function newBlob(extra: Record<string, unknown> = {}): Promise<any> {
@@ -768,8 +771,7 @@ describe("blobs: conversation", () => {
     const path = join(home, "t", "blob.jsonl");
     writeFileSync(path, "{}\n");
     sidecar.sessions.set(sid, path);
-    await settle();
-    frame(sid, "run_end", { runState: "idle" });
+    await frame(sid, "run_end", { runState: "idle" });
     const storedPath = (): unknown => {
       try {
         return JSON.parse(readFileSync(join(home, "blobs.json"), "utf8")).blobs[0].sessionPath;
@@ -810,19 +812,26 @@ describe("blobs: conversation", () => {
   it("reports the running run's tool calls for the chat, and none between runs", async () => {
     const b = await newBlob();
     const sid = (await call("GET", `/kleio/blobs/${b.id}/session`)).body.sessionId as string;
-    await settle();
     const calls = async (): Promise<any[]> =>
       (await call("GET", `/kleio/blobs/${b.id}/activity`)).body.activity;
 
-    frame(sid, "run_start", { text: "x" });
-    frame(sid, "tool_call_start", {
+    await frame(sid, "run_start", { text: "x" });
+    await frame(sid, "tool_call_start", {
       toolCallId: "t1",
       name: "bash",
       args: { command: "pnpm  test\n  --run" },
     });
-    frame(sid, "tool_call_end", { toolCallId: "t1", isError: true });
-    frame(sid, "server_tool_call", { id: "s1", name: "web_search", input: { query: "rain" } });
-    frame(sid, "tool_call_start", { toolCallId: "t2", name: "read", args: { file_path: "a.md" } });
+    await frame(sid, "tool_call_end", { toolCallId: "t1", isError: true });
+    await frame(sid, "server_tool_call", {
+      id: "s1",
+      name: "web_search",
+      input: { query: "rain" },
+    });
+    await frame(sid, "tool_call_start", {
+      toolCallId: "t2",
+      name: "read",
+      args: { file_path: "a.md" },
+    });
     await until(async () => (await calls()).length === 3);
     expect((await calls()).map((e) => [e.name, e.summary, e.status])).toEqual([
       ["bash", "pnpm test --run", "failed"],
@@ -830,10 +839,10 @@ describe("blobs: conversation", () => {
       ["read", "a.md", "running"],
     ]);
 
-    frame(sid, "run_end", { runState: "idle" });
+    await frame(sid, "run_end", { runState: "idle" });
     await until(async () => (await calls()).length === 0);
     // The next run starts clean, not with the last one's calls.
-    frame(sid, "run_start", { text: "y" });
+    await frame(sid, "run_start", { text: "y" });
     await settle();
     expect(await calls()).toEqual([]);
   });
@@ -888,16 +897,17 @@ describe("blobs: scheduler", () => {
       path: `/events?session=${sid}`,
       headers: { accept: "text/event-stream", ...H },
     });
+    // Attached once its response starts: the host adds it before replying.
+    const attached = new Promise((r) => watch.once("response", r));
     watch.end();
-    await settle();
-    frame(sid, "run_start", { text: "x" });
-    frame(sid, "text_delta", { text: "Looking…" });
-    frame(sid, "tool_call_start", { name: "read" });
-    frame(sid, "text_delta", { text: "Three notes " });
-    frame(sid, "text_delta", { text: "need watering." });
-    frame(sid, "run_end", { runState: "idle", failed: false });
-    await until(async () => nudges.length > 0 && (await runs(b.id))[0]?.outcome === "ok");
-    await settle();
+    await attached;
+    await frame(sid, "run_start", { text: "x" });
+    await frame(sid, "text_delta", { text: "Looking…" });
+    await frame(sid, "tool_call_start", { name: "read" });
+    await frame(sid, "text_delta", { text: "Three notes " });
+    await frame(sid, "text_delta", { text: "need watering." });
+    await frame(sid, "run_end", { runState: "idle", failed: false });
+    await until(async () => nudges.length > 0 && Boolean((await runs(b.id))[0]?.endedAt));
     watch.destroy();
     [open] = await runs(b.id);
     expect(open).toMatchObject({ outcome: "ok", summary: "Three notes need watering." });
@@ -952,8 +962,12 @@ describe("blobs: scheduler", () => {
 
     // Busy as the sidecar reports it (a run the frames did not show) counts too.
     const sid = sidecar.prompts[0]!.session!;
-    frame(sid, "run_end", { runState: "idle" });
-    await settle();
+    await frame(sid, "run_end", { runState: "idle" });
+    await until(async () =>
+      (await call("GET", "/kleio/blobs")).body.blobs.some(
+        (x: any) => x.sessionId === sid && !x.running,
+      ),
+    );
     sidecar.runStates.set(sid, "running");
     const aSched = (await call("GET", "/kleio/blobs")).body.blobs.find(
       (x: any) => x.sessionId === sid,
@@ -972,9 +986,8 @@ describe("blobs: scheduler", () => {
     expect(r.status).toBe(200);
     expect(r.body.run).toMatchObject({ scheduleId: s.id, outcome: "ok", label: "Digest" });
     const sid = sidecar.prompts[0]!.session!;
-    await settle();
-    frame(sid, "error", { message: "rate limited" });
-    frame(sid, "run_end", { runState: "idle", failed: true });
+    await frame(sid, "error", { message: "rate limited" });
+    await frame(sid, "run_end", { runState: "idle", failed: true });
     await until(() => nudges.length > 0);
     await settle();
     // notify is off: only the ordinary nobody-attached nudge, with no Blob title.
@@ -1006,7 +1019,9 @@ describe("blobs: scheduler", () => {
     // The host sleeps through three 09:00s and wakes at 09:30 on the third day.
     clock = Date.parse("2026-10-26T09:30:00Z");
     await until(() => sidecar.prompts.length > 0);
-    await settle();
+    // The run is recorded once the sidecar has answered the prompt.
+    await until(async () => Boolean((await runs(b.id))[0]));
+    await settle(); // ...and no second fire right behind it
     expect(sidecar.prompts).toHaveLength(1);
     const [run] = await runs(b.id);
     expect(run).toMatchObject({ scheduleId: s.id, outcome: "ok" });
@@ -1026,7 +1041,9 @@ describe("blobs: scheduler", () => {
     await restart();
     clock = Date.parse(s.nextRunAt) + 2 * 60_000;
     await until(() => sidecar.prompts.length > 0);
-    await settle();
+    // The run is recorded once the sidecar has answered the prompt.
+    await until(async () => Boolean((await runs(b.id))[0]));
+    await settle(); // ...and no second fire right behind it
     const sched = (await call("GET", "/kleio/blobs")).body.blobs[0].schedules[0];
     expect(sched.lastRun).toEqual({ at: new Date(clock).toISOString(), outcome: "ran" });
   });
@@ -1042,7 +1059,9 @@ describe("blobs: scheduler", () => {
     await restart();
     clock += 61_000;
     await until(() => sidecar.prompts.length > 0);
-    await settle();
+    // The run is recorded once the sidecar has answered the prompt.
+    await until(async () => Boolean((await runs(b.id))[0]));
+    await settle(); // ...and no second fire right behind it
     expect(sidecar.prompts).toHaveLength(1);
     await host.stop();
     clock += 10 * 60_000;

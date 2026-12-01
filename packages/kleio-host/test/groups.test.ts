@@ -183,8 +183,11 @@ function call(method: string, path: string, body?: unknown, headers = H): Promis
 }
 
 const settle = (ms = 60): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const frame = (sid: string, type: string, data: unknown = {}): void =>
+/** A frame from the session's run, sent once the host is listening (the sidecar keeps none). */
+async function frame(sid: string, type: string, data: unknown = {}): Promise<void> {
+  await sidecar.whenListening(sid);
   sidecar.emit(sid, `data: ${JSON.stringify({ type, data })}`);
+}
 
 // ---------------------------------------------------------------- helpers
 
@@ -224,7 +227,7 @@ const GROUPS_DIR = `${sep}groups${sep}`;
 const groupSessions = (): string[] =>
   [...sidecar.createdBodies].filter(([, b]) => b.cwd?.includes(GROUPS_DIR)).map(([id]) => id);
 
-async function until(check: () => boolean | Promise<boolean>, ms = 3000): Promise<void> {
+async function until(check: () => boolean | Promise<boolean>, ms = 10_000): Promise<void> {
   const t = Date.now();
   while (!(await check())) {
     if (Date.now() - t > ms) throw new Error("timed out waiting");
@@ -530,7 +533,7 @@ describe("groups: the conductor", () => {
     expect(logs).toContain(`[groups] ${g.id}: paused at the 200-turn ceiling; not reached: Chef`);
     expect(logs.filter((l) => l.includes("no tool call"))).toEqual([]);
     expect(lives.at(-1)!.state).toMatchObject({ phase: "stopped", line: "Paused after 200 turns" });
-  }, 30_000);
+  });
 
   it("PASS and empty replies post nothing; typing shows while a turn runs", async () => {
     const a = await newBlob("Chef");
@@ -543,13 +546,13 @@ describe("groups: the conductor", () => {
     const r = await call("GET", `/kleio/groups/${g.id}/messages?after=0`);
     expect(r.body.typing).toEqual([a.id]);
     const chefSid = sidecar.prompts[0]!.session!;
-    frame(chefSid, "run_start");
-    frame(chefSid, "text_delta", { text: "PASS" });
-    frame(chefSid, "run_end");
+    await frame(chefSid, "run_start");
+    await frame(chefSid, "text_delta", { text: "PASS" });
+    await frame(chefSid, "run_end");
     await until(() => sidecar.prompts.length === 2);
     const coachSid = sidecar.prompts[1]!.session!;
-    frame(coachSid, "run_start");
-    frame(coachSid, "run_end");
+    await frame(coachSid, "run_start");
+    await frame(coachSid, "run_end");
     await quiet(g.id);
     expect((await allMessages(g.id)).map((m) => m.author)).toEqual(["you"]);
     expect((await page(g.id)).outcomes).toEqual({
@@ -561,20 +564,19 @@ describe("groups: the conductor", () => {
   });
 
   it("a turn that never ends times out and the queue moves on", async () => {
-    await host.stop();
-    turnTimeoutMs = 150;
-    host = await startHost();
+    // The limit (2 s here) is every member's: Coach's reply must fit in it too,
+    // so it can't be cut to a few hundred ms without racing a slow runner.
     const a = await newBlob("Chef");
     const b = await newBlob("Coach");
     const g = await newGroup([a.id, b.id]);
     sidecar.autoReply = (sid) => (nameOf(sid) === "Chef" ? null : "Coach here.");
 
     await call("POST", `/kleio/groups/${g.id}/messages`, { text: "hi" });
-    await until(async () => (await allMessages(g.id)).length === 2);
+    await until(async () => (await allMessages(g.id)).length === 2, 10_000);
     expect((await allMessages(g.id)).map((m) => m.authorName)).toEqual(["You", "Coach"]);
     await quiet(g.id);
     expect((await page(g.id)).outcomes).toEqual({
-      [a.id]: { kind: "timed_out", reason: "took over 150 ms" },
+      [a.id]: { kind: "timed_out", reason: "took over 2 s" },
       [b.id]: { kind: "replied", reason: "" },
     });
     expect(logs).toContain(`[groups] ${g.id}: Chef took too long`);
@@ -798,9 +800,13 @@ describe("groups: new session", () => {
     const sid = groupSessions()[0]!;
 
     expect((await call("POST", `/kleio/groups/${g.id}/new`)).status).toBe(200);
-    frame(sid, "run_start");
-    frame(sid, "text_delta", { text: "Late reply" });
-    frame(sid, "run_end", {});
+    // Sent at once: the host may already have let go of the retired session.
+    for (const [type, data] of [
+      ["run_start", {}],
+      ["text_delta", { text: "Late reply" }],
+      ["run_end", {}],
+    ] as const)
+      sidecar.emit(sid, `data: ${JSON.stringify({ type, data })}`);
     await quiet(g.id);
     expect((await page(g.id)).messages).toEqual([]);
     expect(sidecar.seen.some((s) => s.method === "POST" && s.url.startsWith("/cancel"))).toBe(true);
@@ -826,13 +832,13 @@ describe("groups: member activity and outcomes", () => {
     await call("POST", `/kleio/groups/${g.id}/messages`, { text: "check the logs" });
     await until(() => sidecar.prompts.length === 1);
     const sid = sidecar.prompts[0]!.session!;
-    frame(sid, "run_start");
-    frame(sid, "tool_call_start", {
+    await frame(sid, "run_start");
+    await frame(sid, "tool_call_start", {
       toolCallId: "t1",
       name: "bash",
       args: { command: `grep -r ${"x".repeat(300)} .`, timeout: 9 },
     });
-    frame(sid, "tool_call_start", {
+    await frame(sid, "tool_call_start", {
       toolCallId: "t2",
       name: "write",
       args: { file_path: "/tmp/notes.md", content: "SECRET-ARG" },
@@ -854,13 +860,13 @@ describe("groups: member activity and outcomes", () => {
 
     const started = clock;
     clock += 1500;
-    frame(sid, "tool_call_end", {
+    await frame(sid, "tool_call_end", {
       toolCallId: "t1",
       result: "SECRET-OUTPUT",
       isError: false,
       durationMs: 1500,
     });
-    frame(sid, "tool_call_end", {
+    await frame(sid, "tool_call_end", {
       toolCallId: "t2",
       result: "EACCES SECRET-OUTPUT",
       isError: true,
@@ -876,8 +882,8 @@ describe("groups: member activity and outcomes", () => {
     ]);
     expect(JSON.stringify(p)).not.toContain("SECRET");
 
-    frame(sid, "text_delta", { text: "Logs are clean." });
-    frame(sid, "run_end");
+    await frame(sid, "text_delta", { text: "Logs are clean." });
+    await frame(sid, "run_end");
     await quiet(g.id);
     p = await page(g.id);
     expect(p.outcomes).toEqual({ [a.id]: { kind: "replied", reason: "" } });
@@ -892,15 +898,19 @@ describe("groups: member activity and outcomes", () => {
     await call("POST", `/kleio/groups/${g.id}/messages`, { text: "one" });
     await until(() => sidecar.prompts.length === 1);
     const sid = sidecar.prompts[0]!.session!;
-    frame(sid, "run_start");
+    await frame(sid, "run_start");
     for (let i = 1; i <= 35; i++)
-      frame(sid, "tool_call_start", { toolCallId: `t${i}`, name: "read", args: { path: `f${i}` } });
+      await frame(sid, "tool_call_start", {
+        toolCallId: `t${i}`,
+        name: "read",
+        args: { path: `f${i}` },
+      });
     await until(async () => (await page(g.id)).activity?.[a.id]?.at(-1)?.id === "t35");
     const ids = (await page(g.id)).activity[a.id].map((e: any) => e.id);
     expect(ids).toHaveLength(30);
     expect(ids[0]).toBe("t6");
-    frame(sid, "text_delta", { text: "Read them." });
-    frame(sid, "run_end");
+    await frame(sid, "text_delta", { text: "Read them." });
+    await frame(sid, "run_end");
     await quiet(g.id);
 
     await call("POST", `/kleio/groups/${g.id}/messages`, { text: "two" });
@@ -909,8 +919,8 @@ describe("groups: member activity and outcomes", () => {
     expect(p.typing).toEqual([a.id]);
     expect(p.activity).toEqual({ [a.id]: [] });
     expect(p.outcomes).toEqual({});
-    frame(sid, "run_start");
-    frame(sid, "run_end");
+    await frame(sid, "run_start");
+    await frame(sid, "run_end");
     await quiet(g.id);
   });
 
@@ -921,14 +931,18 @@ describe("groups: member activity and outcomes", () => {
     await call("POST", `/kleio/groups/${g.id}/messages`, { text: "go" });
     await until(() => sidecar.prompts.length === 1);
     const sid = sidecar.prompts[0]!.session!;
-    frame(sid, "run_start");
-    frame(sid, "tool_call_start", {
+    await frame(sid, "run_start");
+    await frame(sid, "tool_call_start", {
       toolCallId: "t1",
       name: "web_fetch",
       args: { url: "https://example.test" },
     });
-    frame(sid, "error", { headline: "Rate limited", message: "Try again in 30s", guidance: "" });
-    frame(sid, "run_end", { failed: true });
+    await frame(sid, "error", {
+      headline: "Rate limited",
+      message: "Try again in 30s",
+      guidance: "",
+    });
+    await frame(sid, "run_end", { failed: true });
     await quiet(g.id);
     const p = await page(g.id);
     expect(p.outcomes).toEqual({
@@ -950,18 +964,22 @@ describe("groups: member activity and outcomes", () => {
     const sid = sidecar.prompts[0]!.session!;
     // As on the Mac mini: an answer, then the completion hook's hidden
     // diagnostics nudge, which the member closes with PASS.
-    frame(sid, "run_start");
-    frame(sid, "text_delta", { text: "Checking the pantry." });
-    frame(sid, "turn_end", { stopReason: "tool_use" });
-    frame(sid, "tool_call_start", { toolCallId: "t1", name: "edit", args: { path: "menu.py" } });
-    frame(sid, "tool_call_end", { toolCallId: "t1", isError: false });
-    frame(sid, "text_delta", { text: "Lentil curry tonight; " });
-    frame(sid, "text_delta", { text: "the menu is in menu.py." });
-    frame(sid, "turn_end", { stopReason: "end_turn" });
-    frame(sid, "diagnostics", { text: "Post-edit diagnostics: menu.py: not verified." });
-    frame(sid, "text_delta", { text: "PASS" });
-    frame(sid, "turn_end", { stopReason: "end_turn" });
-    frame(sid, "run_end", { failed: false });
+    await frame(sid, "run_start");
+    await frame(sid, "text_delta", { text: "Checking the pantry." });
+    await frame(sid, "turn_end", { stopReason: "tool_use" });
+    await frame(sid, "tool_call_start", {
+      toolCallId: "t1",
+      name: "edit",
+      args: { path: "menu.py" },
+    });
+    await frame(sid, "tool_call_end", { toolCallId: "t1", isError: false });
+    await frame(sid, "text_delta", { text: "Lentil curry tonight; " });
+    await frame(sid, "text_delta", { text: "the menu is in menu.py." });
+    await frame(sid, "turn_end", { stopReason: "end_turn" });
+    await frame(sid, "diagnostics", { text: "Post-edit diagnostics: menu.py: not verified." });
+    await frame(sid, "text_delta", { text: "PASS" });
+    await frame(sid, "turn_end", { stopReason: "end_turn" });
+    await frame(sid, "run_end", { failed: false });
     await quiet(g.id);
     expect((await allMessages(g.id)).map((m) => m.text)).toEqual([
       "plan dinner",
@@ -972,14 +990,18 @@ describe("groups: member activity and outcomes", () => {
     // Text before a tool call, then PASS: a pass, not a reply.
     await call("POST", `/kleio/groups/${g.id}/messages`, { text: "and dessert?" });
     await until(() => sidecar.prompts.length === 2);
-    frame(sid, "run_start");
-    frame(sid, "text_delta", { text: "Let me look." });
-    frame(sid, "turn_end", { stopReason: "tool_use" });
-    frame(sid, "tool_call_start", { toolCallId: "t2", name: "read", args: { path: "menu.py" } });
-    frame(sid, "tool_call_end", { toolCallId: "t2", isError: false });
-    frame(sid, "text_delta", { text: "PASS" });
-    frame(sid, "turn_end", { stopReason: "end_turn" });
-    frame(sid, "run_end", { failed: false });
+    await frame(sid, "run_start");
+    await frame(sid, "text_delta", { text: "Let me look." });
+    await frame(sid, "turn_end", { stopReason: "tool_use" });
+    await frame(sid, "tool_call_start", {
+      toolCallId: "t2",
+      name: "read",
+      args: { path: "menu.py" },
+    });
+    await frame(sid, "tool_call_end", { toolCallId: "t2", isError: false });
+    await frame(sid, "text_delta", { text: "PASS" });
+    await frame(sid, "turn_end", { stopReason: "end_turn" });
+    await frame(sid, "run_end", { failed: false });
     await quiet(g.id);
     expect((await allMessages(g.id)).map((m) => m.author)).toEqual(["you", a.id, "you"]);
     expect((await page(g.id)).outcomes).toEqual({
@@ -1048,15 +1070,15 @@ describe("groups: Live Activity", () => {
     await call("POST", `/kleio/groups/${g.id}/messages`, { text: "check the logs" });
     await until(() => sidecar.prompts.length === 1);
     const sid = sidecar.prompts[0]!.session!;
-    frame(sid, "run_start");
-    frame(sid, "tool_call_start", {
+    await frame(sid, "run_start");
+    await frame(sid, "tool_call_start", {
       toolCallId: "t1",
       name: "read",
       args: { path: "/x/notes.md" },
     });
-    frame(sid, "text_delta", { text: "All good." });
-    frame(sid, "turn_end", { stopReason: "end_turn" });
-    frame(sid, "run_end", {});
+    await frame(sid, "text_delta", { text: "All good." });
+    await frame(sid, "turn_end", { stopReason: "end_turn" });
+    await frame(sid, "run_end", {});
     await quiet(g.id);
     await until(() => lives.some((l) => l.event === "end"));
     expect(lines()[0]).toBe("update:Starting…");
@@ -1074,12 +1096,16 @@ describe("groups: Live Activity", () => {
     await call("POST", `/kleio/groups/${g.id}/messages`, { text: "go" });
     await until(() => sidecar.prompts.length === 1);
     const sid = sidecar.prompts[0]!.session!;
-    frame(sid, "tool_call_start", { toolCallId: "t1", name: "edit", args: { path: "/x/a.ts" } });
-    await settle(80);
+    await frame(sid, "tool_call_start", {
+      toolCallId: "t1",
+      name: "edit",
+      args: { path: "/x/a.ts" },
+    });
+    await until(async () => ((await page(g.id)).activity[a.id] ?? []).length > 0);
     await register(g.id); // catches up with the latest state
     await until(() => lives.length > 0);
     expect(lives[0]!.state).toMatchObject({ phase: "working", line: "Chef · Editing a.ts" });
-    frame(sid, "run_end", {});
+    await frame(sid, "run_end", {});
     await quiet(g.id);
   });
 
@@ -1125,9 +1151,9 @@ describe("groups: Live Activity", () => {
         },
       ],
     };
-    frame(sid, "run_start");
+    await frame(sid, "run_start");
     await page(g.id); // the chat is open (polling)
-    frame(sid, "ask_user", prompt);
+    await frame(sid, "ask_user", prompt);
     await until(async () => Object.keys((await page(g.id)).asks).length === 1);
 
     // The chat gets the whole question, buttons and all, under the member's id.
@@ -1157,9 +1183,9 @@ describe("groups: Live Activity", () => {
     expect(again.status).toBe(409);
     expect(sidecar.asks).toHaveLength(1);
 
-    frame(sid, "text_delta", { text: "Veg it is." });
-    frame(sid, "turn_end", { stopReason: "end_turn" });
-    frame(sid, "run_end", {});
+    await frame(sid, "text_delta", { text: "Veg it is." });
+    await frame(sid, "turn_end", { stopReason: "end_turn" });
+    await frame(sid, "run_end", {});
     await quiet(g.id);
     expect((await allMessages(g.id)).map((m) => m.text)).toEqual(["plan dinner", "Veg it is."]);
   });
@@ -1172,7 +1198,7 @@ describe("groups: Live Activity", () => {
     await call("POST", `/kleio/groups/${g.id}/messages`, { text: "plan" });
     await until(() => sidecar.prompts.length === 1);
     const sid = sidecar.prompts[0]!.session!;
-    frame(sid, "ask_user", {
+    await frame(sid, "ask_user", {
       id: "ask-2",
       questions: [{ id: "q", question: "When?", kind: "text" }],
     });
@@ -1183,9 +1209,9 @@ describe("groups: Live Activity", () => {
       state: { detail: "Chef: When?" },
     });
     // Answered on the Mac (the sidecar settles it): back to work.
-    frame(sid, "ask_user_done", { id: "ask-2" });
+    await frame(sid, "ask_user_done", { id: "ask-2" });
     await until(() => lives.at(-1)?.state.line === "Chef is on it");
-    frame(sid, "run_end", {});
+    await frame(sid, "run_end", {});
     await quiet(g.id);
   });
 
@@ -1201,8 +1227,8 @@ describe("groups: Live Activity", () => {
 
     expect((await call("POST", `/kleio/groups/${g.id}/stop`)).status).toBe(200);
     // A late reply from the stopped turn is dropped; Coach never starts.
-    frame(sid, "text_delta", { text: "Too late." });
-    frame(sid, "run_end", {});
+    await frame(sid, "text_delta", { text: "Too late." });
+    await frame(sid, "run_end", {});
     await quiet(g.id);
     expect((await allMessages(g.id)).map((m) => m.text)).toEqual(["@Chef then @Coach: plan"]);
     expect(sidecar.prompts).toHaveLength(1);
@@ -1226,8 +1252,8 @@ describe("groups: Live Activity", () => {
     await call("POST", `/kleio/groups/${g.id}/messages`, { text: "news?" });
     await until(() => sidecar.prompts.length === 1);
     const sid = sidecar.prompts[0]!.session!;
-    frame(sid, "run_start");
-    frame(sid, "server_tool_call", {
+    await frame(sid, "run_start");
+    await frame(sid, "server_tool_call", {
       id: "srvtoolu_1",
       name: "web_search",
       input: { query: "Kenya mobile money 2026" },
@@ -1240,9 +1266,9 @@ describe("groups: Live Activity", () => {
         status: "done",
       }),
     ]);
-    frame(sid, "text_delta", { text: "Found it." });
-    frame(sid, "turn_end", { stopReason: "end_turn" });
-    frame(sid, "run_end", {});
+    await frame(sid, "text_delta", { text: "Found it." });
+    await frame(sid, "turn_end", { stopReason: "end_turn" });
+    await frame(sid, "run_end", {});
     await quiet(g.id);
   });
 
@@ -1253,7 +1279,7 @@ describe("groups: Live Activity", () => {
     await call("POST", `/kleio/groups/${g.id}/messages`, { text: "plan" });
     await until(() => sidecar.prompts.length === 1);
     const sid = sidecar.prompts[0]!.session!;
-    frame(sid, "ask_user", {
+    await frame(sid, "ask_user", {
       id: "ask-3",
       questions: [{ id: "q", question: "When?", kind: "text" }],
     });
@@ -1265,7 +1291,7 @@ describe("groups: Live Activity", () => {
     expect((await post({ action: "explode" })).status).toBe(400);
     expect((await call("GET", `/kleio/groups/${g.id}/ask/ask-3`)).status).toBe(405);
     expect(sidecar.asks).toHaveLength(0);
-    frame(sid, "run_end", {});
+    await frame(sid, "run_end", {});
     await quiet(g.id);
   });
 

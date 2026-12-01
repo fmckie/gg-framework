@@ -174,123 +174,116 @@ if [ "$1" = status ]; then printf '{"Self":{"DNSName":"mini.tailnet.ts.net."}}\\
   };
 }
 
-/** Each test runs the installer a few times, a hundred short processes apiece. */
-const INSTALL_TEST_TIMEOUT_MS = 20_000;
+describe.skipIf(process.platform === "win32")("install-mini.sh", () => {
+  it("starts the link job after serve, then restarts it only when what it runs changed", () => {
+    const mac = fakeMac();
 
-describe.skipIf(process.platform === "win32")(
-  "install-mini.sh",
-  { timeout: INSTALL_TEST_TIMEOUT_MS },
-  () => {
-    it("starts the link job after serve, then restarts it only when what it runs changed", () => {
-      const mac = fakeMac();
+    const first = mac.install();
 
-      const first = mac.install();
+    expect(first.status, first.out).toBe(0);
+    expect(mac.started()).toEqual([...JOBS]);
+    expect(mac.plist("com.kleio.host.link")).toContain(
+      [
+        `<string>${join(mac.home, "kleio-host/bin/kleio-link-host")}</string>`,
+        "<string>serve</string>",
+        "<string>--state-dir</string>",
+        `<string>${join(mac.home, STATE)}</string>`,
+        "<string>--upstream</string>",
+        "<string>127.0.0.1:8445</string>",
+      ].join("\n    "),
+    );
+    expect(mac.plist("com.kleio.host.serve")).toContain(
+      "<key>KLEIO_LINK_PORT</key><string>8445</string>",
+    );
 
-      expect(first.status, first.out).toBe(0);
-      expect(mac.started()).toEqual([...JOBS]);
-      expect(mac.plist("com.kleio.host.link")).toContain(
-        [
-          `<string>${join(mac.home, "kleio-host/bin/kleio-link-host")}</string>`,
-          "<string>serve</string>",
-          "<string>--state-dir</string>",
-          `<string>${join(mac.home, STATE)}</string>`,
-          "<string>--upstream</string>",
-          "<string>127.0.0.1:8445</string>",
-        ].join("\n    "),
-      );
-      expect(mac.plist("com.kleio.host.serve")).toContain(
-        "<key>KLEIO_LINK_PORT</key><string>8445</string>",
-      );
+    // Nothing it runs changed: phones stay connected.
+    mac.clearCalls();
+    const again = mac.install();
+    expect(again.status, again.out).toBe(0);
+    expect(mac.started()).toEqual(["com.kleio.host.sidecar", "com.kleio.host.serve"]);
+    expect(again.out).toContain(
+      "com.kleio.host.link: unchanged, left running so phones stay connected",
+    );
 
-      // Nothing it runs changed: phones stay connected.
-      mac.clearCalls();
-      const again = mac.install();
-      expect(again.status, again.out).toBe(0);
-      expect(mac.started()).toEqual(["com.kleio.host.sidecar", "com.kleio.host.serve"]);
-      expect(again.out).toContain(
-        "com.kleio.host.link: unchanged, left running so phones stay connected",
-      );
+    // A new kleio-link-host.
+    linkHost(mac.home, "2");
+    mac.clearCalls();
+    expect(mac.install().status).toBe(0);
+    expect(mac.started()).toEqual([...JOBS]);
 
-      // A new kleio-link-host.
-      linkHost(mac.home, "2");
-      mac.clearCalls();
-      expect(mac.install().status).toBe(0);
-      expect(mac.started()).toEqual([...JOBS]);
+    // Another link port: serve and the link job agree on it.
+    mac.clearCalls();
+    expect(mac.install({ KLEIO_LINK_PORT: "9445" }).status).toBe(0);
+    expect(mac.started()).toEqual([...JOBS]);
+    expect(mac.plist("com.kleio.host.link")).toContain("<string>127.0.0.1:9445</string>");
+    expect(mac.plist("com.kleio.host.serve")).toContain(
+      "<key>KLEIO_LINK_PORT</key><string>9445</string>",
+    );
+  });
 
-      // Another link port: serve and the link job agree on it.
-      mac.clearCalls();
-      expect(mac.install({ KLEIO_LINK_PORT: "9445" }).status).toBe(0);
-      expect(mac.started()).toEqual([...JOBS]);
-      expect(mac.plist("com.kleio.host.link")).toContain("<string>127.0.0.1:9445</string>");
-      expect(mac.plist("com.kleio.host.serve")).toContain(
-        "<key>KLEIO_LINK_PORT</key><string>9445</string>",
-      );
-    });
+  it("with Tailscale, gives the jobs its addresses and fronts both ports", () => {
+    const mac = fakeMac();
 
-    it("with Tailscale, gives the jobs its addresses and fronts both ports", () => {
-      const mac = fakeMac();
+    const r = mac.install();
 
-      const r = mac.install();
+    expect(r.status, r.out).toBe(0);
+    const serve = mac.plist("com.kleio.host.serve");
+    expect(serve).toContain(
+      "<key>KLEIO_PUBLIC_URL</key><string>https://mini.tailnet.ts.net:8443</string>",
+    );
+    expect(serve).toContain(
+      "<key>KLEIO_PREVIEW_URL</key><string>https://mini.tailnet.ts.net:8444</string>",
+    );
+    expect(mac.calls()).toContain("tailscale serve --bg --https=8443 http://127.0.0.1:8443");
+    expect(mac.calls()).toContain("tailscale serve --bg --https=8444 http://127.0.0.1:8444");
+  });
 
-      expect(r.status, r.out).toBe(0);
-      const serve = mac.plist("com.kleio.host.serve");
-      expect(serve).toContain(
-        "<key>KLEIO_PUBLIC_URL</key><string>https://mini.tailnet.ts.net:8443</string>",
-      );
-      expect(serve).toContain(
-        "<key>KLEIO_PREVIEW_URL</key><string>https://mini.tailnet.ts.net:8444</string>",
-      );
-      expect(mac.calls()).toContain("tailscale serve --bg --https=8443 http://127.0.0.1:8443");
-      expect(mac.calls()).toContain("tailscale serve --bg --https=8444 http://127.0.0.1:8444");
-    });
+  it("without Tailscale, installs for the link alone, with no tailnet addresses", () => {
+    const mac = fakeMac();
 
-    it("without Tailscale, installs for the link alone, with no tailnet addresses", () => {
-      const mac = fakeMac();
+    const r = mac.install({ TAILSCALE_BIN: join(mac.home, "no-tailscale") });
 
-      const r = mac.install({ TAILSCALE_BIN: join(mac.home, "no-tailscale") });
+    expect(r.status, r.out).toBe(0);
+    for (const label of ["com.kleio.host.sidecar", "com.kleio.host.serve"]) {
+      expect(mac.plist(label)).not.toContain("KLEIO_PUBLIC_URL");
+      expect(mac.plist(label)).not.toContain("KLEIO_PREVIEW_URL");
+    }
+    expect(mac.calls().some((c) => c.startsWith("tailscale"))).toBe(false);
+    expect(mac.started()).toEqual([...JOBS]);
+    expect(r.out).toContain("public:  none: without Tailscale, phones use Kleio's link alone");
+    expect(r.out).toContain("preview: none: site previews need Tailscale for now");
+  });
 
-      expect(r.status, r.out).toBe(0);
-      for (const label of ["com.kleio.host.sidecar", "com.kleio.host.serve"]) {
-        expect(mac.plist(label)).not.toContain("KLEIO_PUBLIC_URL");
-        expect(mac.plist(label)).not.toContain("KLEIO_PREVIEW_URL");
-      }
-      expect(mac.calls().some((c) => c.startsWith("tailscale"))).toBe(false);
-      expect(mac.started()).toEqual([...JOBS]);
-      expect(r.out).toContain("public:  none: without Tailscale, phones use Kleio's link alone");
-      expect(r.out).toContain("preview: none: site previews need Tailscale for now");
-    });
+  it("stops before changing anything without kleio-link-host", () => {
+    const mac = fakeMac();
+    rmSync(join(mac.home, "kleio-host/bin"), { recursive: true });
 
-    it("stops before changing anything without kleio-link-host", () => {
-      const mac = fakeMac();
-      rmSync(join(mac.home, "kleio-host/bin"), { recursive: true });
+    const r = mac.install();
 
-      const r = mac.install();
+    expect(r.status).toBe(1);
+    expect(r.out).toContain(`missing ${join(mac.home, "kleio-host/bin/kleio-link-host")}`);
+    expect(mac.calls()).toEqual([]);
+  });
 
-      expect(r.status).toBe(1);
-      expect(r.out).toContain(`missing ${join(mac.home, "kleio-host/bin/kleio-link-host")}`);
-      expect(mac.calls()).toEqual([]);
-    });
+  it("uninstall stops and removes the link job too, and keeps the state", () => {
+    const mac = fakeMac();
+    expect(mac.install().status).toBe(0);
+    mac.clearCalls();
 
-    it("uninstall stops and removes the link job too, and keeps the state", () => {
-      const mac = fakeMac();
-      expect(mac.install().status).toBe(0);
-      mac.clearCalls();
+    const r = mac.install({}, "uninstall");
 
-      const r = mac.install({}, "uninstall");
-
-      expect(r.status, r.out).toBe(0);
-      for (const label of JOBS) {
-        expect(
-          mac.calls().some((c) => c.endsWith(`bootout gui/${process.getuid?.()}/${label}`)),
-        ).toBe(true);
-        expect(existsSync(join(mac.home, "Library/LaunchAgents", `${label}.plist`))).toBe(false);
-      }
-      expect(existsSync(join(mac.home, "kleio-host/.link-job"))).toBe(false);
-      expect(mac.calls()).toContain("tailscale serve --https=8443 off");
-      expect(existsSync(join(mac.home, STATE, "logs"))).toBe(true);
-    });
-  },
-);
+    expect(r.status, r.out).toBe(0);
+    for (const label of JOBS) {
+      expect(
+        mac.calls().some((c) => c.endsWith(`bootout gui/${process.getuid?.()}/${label}`)),
+      ).toBe(true);
+      expect(existsSync(join(mac.home, "Library/LaunchAgents", `${label}.plist`))).toBe(false);
+    }
+    expect(existsSync(join(mac.home, "kleio-host/.link-job"))).toBe(false);
+    expect(mac.calls()).toContain("tailscale serve --https=8443 off");
+    expect(existsSync(join(mac.home, STATE, "logs"))).toBe(true);
+  });
+});
 
 /** Paths, the user ID and node in a fake Mac's output, as fixed words. */
 function normalized(mac: Mac, text: string): string {
@@ -307,7 +300,6 @@ function normalized(mac: Mac, text: string): string {
 
 describe.skipIf(process.platform === "win32")(
   "install-mini.sh with no variables (the mini)",
-  { timeout: INSTALL_TEST_TIMEOUT_MS },
   () => {
     // The fixtures were written by main's install-mini.sh at 3f10e6b3, before app
     // mode: with none of its variables set, the mini gets exactly what it got.
@@ -379,196 +371,192 @@ function agents(mac: Mac): string[] {
   return existsSync(dir) ? readdirSync(dir).sort() : [];
 }
 
-describe.skipIf(process.platform === "win32")(
-  "install-mini.sh in app mode (On this Mac)",
-  { timeout: INSTALL_TEST_TIMEOUT_MS },
-  () => {
-    it("copies the host from Kleio.app into its version's folder and runs the jobs from there", () => {
-      const mac = fakeMac();
-      const code = join(mac.home, CODE_ROOT, VERSION);
+describe.skipIf(process.platform === "win32")("install-mini.sh in app mode (On this Mac)", () => {
+  it("copies the host from Kleio.app into its version's folder and runs the jobs from there", () => {
+    const mac = fakeMac();
+    const code = join(mac.home, CODE_ROOT, VERSION);
 
-      const r = mac.install(appEnv(mac, fakeApp(mac)));
+    const r = mac.install(appEnv(mac, fakeApp(mac)));
 
-      expect(r.status, r.out).toBe(0);
-      for (const f of [
-        "dist/cli.js",
-        "dist/bin/kleio-capture",
-        "sidecar/app-sidecar.mjs",
-        "bin/kleio-link-host",
-        "bin/ggnode",
-        "install-mini.sh",
-        "package.json",
-        "VERSION",
-      ]) {
-        expect(existsSync(join(code, f)), f).toBe(true);
-      }
-      expect(readdirSync(join(mac.home, CODE_ROOT))).toEqual([VERSION]);
-      expect(mac.started()).toEqual([...JOBS]);
-      const serve = mac.plist("com.kleio.host.serve");
-      expect(serve).toContain(`<string>${join(code, "bin/ggnode")}</string>`);
-      expect(serve).toContain(`<string>${join(code, "dist/cli.js")}</string>`);
-      expect(serve).toContain(
-        `<key>KLEIO_SIDECAR_PATH</key><string>${join(code, "sidecar/app-sidecar.mjs")}</string>`,
+    expect(r.status, r.out).toBe(0);
+    for (const f of [
+      "dist/cli.js",
+      "dist/bin/kleio-capture",
+      "sidecar/app-sidecar.mjs",
+      "bin/kleio-link-host",
+      "bin/ggnode",
+      "install-mini.sh",
+      "package.json",
+      "VERSION",
+    ]) {
+      expect(existsSync(join(code, f)), f).toBe(true);
+    }
+    expect(readdirSync(join(mac.home, CODE_ROOT))).toEqual([VERSION]);
+    expect(mac.started()).toEqual([...JOBS]);
+    const serve = mac.plist("com.kleio.host.serve");
+    expect(serve).toContain(`<string>${join(code, "bin/ggnode")}</string>`);
+    expect(serve).toContain(`<string>${join(code, "dist/cli.js")}</string>`);
+    expect(serve).toContain(
+      `<key>KLEIO_SIDECAR_PATH</key><string>${join(code, "sidecar/app-sidecar.mjs")}</string>`,
+    );
+    expect(serve).not.toContain("KLEIO_PUBLIC_URL");
+    expect(mac.plist("com.kleio.host.link")).toContain(
+      `<string>${join(code, "bin/kleio-link-host")}</string>`,
+    );
+    for (const label of JOBS) {
+      expect(mac.plist(label)).toContain(
+        "<key>AssociatedBundleIdentifiers</key><array><string>com.kleio.app</string></array>",
       );
-      expect(serve).not.toContain("KLEIO_PUBLIC_URL");
-      expect(mac.plist("com.kleio.host.link")).toContain(
-        `<string>${join(code, "bin/kleio-link-host")}</string>`,
-      );
-      for (const label of JOBS) {
-        expect(mac.plist(label)).toContain(
-          "<key>AssociatedBundleIdentifiers</key><array><string>com.kleio.app</string></array>",
-        );
-        expect(mac.plist(label)).not.toContain(join(mac.home, "kleio-host/"));
-      }
-    });
+      expect(mac.plist(label)).not.toContain(join(mac.home, "kleio-host/"));
+    }
+  });
 
-    it("asks nothing of the rest of the Mac: no sudo, old jobs, Tailscale, pmset, command or ~/.zprofile", () => {
-      const mac = fakeMac();
-      mkdirSync(join(mac.home, "Library/LaunchAgents"), { recursive: true });
-      writeFileSync(join(mac.home, "Library/LaunchAgents/com.atlas.host.plist"), "<plist/>\n");
+  it("asks nothing of the rest of the Mac: no sudo, old jobs, Tailscale, pmset, command or ~/.zprofile", () => {
+    const mac = fakeMac();
+    mkdirSync(join(mac.home, "Library/LaunchAgents"), { recursive: true });
+    writeFileSync(join(mac.home, "Library/LaunchAgents/com.atlas.host.plist"), "<plist/>\n");
 
-      // TAILSCALE_BIN is the stand-in, so Tailscale counts as installed.
-      const r = mac.install(appEnv(mac, fakeApp(mac)));
+    // TAILSCALE_BIN is the stand-in, so Tailscale counts as installed.
+    const r = mac.install(appEnv(mac, fakeApp(mac)));
 
-      expect(r.status, r.out).toBe(0);
-      expect(mac.calls().filter((c) => NOT_ASKED.includes(c.split(" ")[0] ?? ""))).toEqual([]);
-      expect(existsSync(join(mac.home, "Library/LaunchAgents/com.atlas.host.plist"))).toBe(true);
-      expect(existsSync(join(mac.home, ".zprofile"))).toBe(false);
-      expect(existsSync(join(mac.home, ".local/bin"))).toBe(false);
-      expect(r.out).not.toContain("kleio-host pair");
-    });
+    expect(r.status, r.out).toBe(0);
+    expect(mac.calls().filter((c) => NOT_ASKED.includes(c.split(" ")[0] ?? ""))).toEqual([]);
+    expect(existsSync(join(mac.home, "Library/LaunchAgents/com.atlas.host.plist"))).toBe(true);
+    expect(existsSync(join(mac.home, ".zprofile"))).toBe(false);
+    expect(existsSync(join(mac.home, ".local/bin"))).toBe(false);
+    expect(r.out).not.toContain("kleio-host pair");
+  });
 
-    it("leaves a host installed the mini's way alone, changing nothing", () => {
-      const mac = fakeMac();
-      expect(mac.install().status).toBe(0);
-      const before = JOBS.map((label) => mac.plist(label));
-      mac.clearCalls();
+  it("leaves a host installed the mini's way alone, changing nothing", () => {
+    const mac = fakeMac();
+    expect(mac.install().status).toBe(0);
+    const before = JOBS.map((label) => mac.plist(label));
+    mac.clearCalls();
 
-      const r = mac.install(appEnv(mac, fakeApp(mac)));
-      const off = mac.install({ KLEIO_HOST_MODE: "app" }, "uninstall");
+    const r = mac.install(appEnv(mac, fakeApp(mac)));
+    const off = mac.install({ KLEIO_HOST_MODE: "app" }, "uninstall");
 
-      expect(r.status).toBe(1);
-      expect(r.out).toContain("already runs a Kleio host that wasn't installed by the Kleio app");
-      expect(off.status).toBe(1);
-      expect(mac.calls()).toEqual([]);
-      expect(JOBS.map((label) => mac.plist(label))).toEqual(before);
-      expect(existsSync(join(mac.home, CODE_ROOT))).toBe(false);
-    });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("already runs a Kleio host that wasn't installed by the Kleio app");
+    expect(off.status).toBe(1);
+    expect(mac.calls()).toEqual([]);
+    expect(JOBS.map((label) => mac.plist(label))).toEqual(before);
+    expect(existsSync(join(mac.home, CODE_ROOT))).toBe(false);
+  });
 
-    it("stops before changing anything without Kleio.app's contents", () => {
-      const mac = fakeMac();
-      const env = appEnv(mac, fakeApp(mac));
+  it("stops before changing anything without Kleio.app's contents", () => {
+    const mac = fakeMac();
+    const env = appEnv(mac, fakeApp(mac));
 
-      for (const contents of [undefined, join(mac.root, "Nowhere.app/Contents")]) {
-        const r = mac.install({ ...env, KLEIO_APP_CONTENTS: contents ?? "" });
-        expect(r.status, r.out).toBe(1);
-        expect(r.out).toContain("KLEIO_APP_CONTENTS");
-      }
-      expect(mac.calls()).toEqual([]);
-      expect(existsSync(join(mac.home, CODE_ROOT))).toBe(false);
-      expect(agents(mac)).toEqual([]);
-    });
+    for (const contents of [undefined, join(mac.root, "Nowhere.app/Contents")]) {
+      const r = mac.install({ ...env, KLEIO_APP_CONTENTS: contents ?? "" });
+      expect(r.status, r.out).toBe(1);
+      expect(r.out).toContain("KLEIO_APP_CONTENTS");
+    }
+    expect(mac.calls()).toEqual([]);
+    expect(existsSync(join(mac.home, CODE_ROOT))).toBe(false);
+    expect(agents(mac)).toEqual([]);
+  });
 
-    it("refuses a code folder that isn't one name in host-code", () => {
-      const mac = fakeMac();
-      const contents = fakeApp(mac);
-      const root = join(mac.home, CODE_ROOT);
+  it("refuses a code folder that isn't one name in host-code", () => {
+    const mac = fakeMac();
+    const contents = fakeApp(mac);
+    const root = join(mac.home, CODE_ROOT);
 
-      for (const code of [
-        root,
-        `${root}/..`,
-        `${root}/.`,
-        `${root}/current`,
-        `${root}/${VERSION}.partial`,
-        `${root}/a/b`,
-        join(mac.home, "kleio-host"),
-      ]) {
-        const r = mac.install({ ...appEnv(mac, contents), KLEIO_HOST_CODE: code });
-        expect(r.status, code).toBe(1);
-        expect(r.out).toContain("KLEIO_HOST_CODE must be a folder in");
-      }
-      expect(mac.calls()).toEqual([]);
-      expect(existsSync(root)).toBe(false);
-    });
+    for (const code of [
+      root,
+      `${root}/..`,
+      `${root}/.`,
+      `${root}/current`,
+      `${root}/${VERSION}.partial`,
+      `${root}/a/b`,
+      join(mac.home, "kleio-host"),
+    ]) {
+      const r = mac.install({ ...appEnv(mac, contents), KLEIO_HOST_CODE: code });
+      expect(r.status, code).toBe(1);
+      expect(r.out).toContain("KLEIO_HOST_CODE must be a folder in");
+    }
+    expect(mac.calls()).toEqual([]);
+    expect(existsSync(root)).toBe(false);
+  });
 
-    it.skipIf(process.getuid?.() === 0)("leaves no version folder when the copy fails", () => {
-      const mac = fakeMac();
-      const contents = fakeApp(mac);
-      const unreadable = join(contents, "Resources/sidecar/locked.bin");
-      writeFileSync(unreadable, "x\n");
-      chmodSync(unreadable, 0o000);
+  it.skipIf(process.getuid?.() === 0)("leaves no version folder when the copy fails", () => {
+    const mac = fakeMac();
+    const contents = fakeApp(mac);
+    const unreadable = join(contents, "Resources/sidecar/locked.bin");
+    writeFileSync(unreadable, "x\n");
+    chmodSync(unreadable, 0o000);
 
-      const r = mac.install(appEnv(mac, contents));
+    const r = mac.install(appEnv(mac, contents));
 
-      expect(r.status).toBe(1);
-      expect(r.out).toContain("nothing was installed");
-      expect(readdirSync(join(mac.home, CODE_ROOT))).toEqual([]);
-      expect(mac.calls()).toEqual([]);
-      expect(agents(mac)).toEqual([]);
-    });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("nothing was installed");
+    expect(readdirSync(join(mac.home, CODE_ROOT))).toEqual([]);
+    expect(mac.calls()).toEqual([]);
+    expect(agents(mac)).toEqual([]);
+  });
 
-    it("run again, keeps the copy and leaves the link job running", () => {
-      const mac = fakeMac();
-      const env = appEnv(mac, fakeApp(mac));
-      expect(mac.install(env).status).toBe(0);
-      mac.clearCalls();
+  it("run again, keeps the copy and leaves the link job running", () => {
+    const mac = fakeMac();
+    const env = appEnv(mac, fakeApp(mac));
+    expect(mac.install(env).status).toBe(0);
+    mac.clearCalls();
 
-      const again = mac.install(env);
+    const again = mac.install(env);
 
-      expect(again.status, again.out).toBe(0);
-      expect(again.out).toContain("(already there)");
-      expect(mac.started()).toEqual(["com.kleio.host.sidecar", "com.kleio.host.serve"]);
-      expect(again.out).toContain(
-        "com.kleio.host.link: unchanged, left running so phones stay connected",
-      );
-    });
+    expect(again.status, again.out).toBe(0);
+    expect(again.out).toContain("(already there)");
+    expect(mac.started()).toEqual(["com.kleio.host.sidecar", "com.kleio.host.serve"]);
+    expect(again.out).toContain(
+      "com.kleio.host.link: unchanged, left running so phones stay connected",
+    );
+  });
 
-    it("moves the jobs to a new version's folder and keeps the one before", () => {
-      const mac = fakeMac();
-      expect(mac.install(appEnv(mac, fakeApp(mac))).status).toBe(0);
-      const next = "2.2.1+aaaaaaaa";
-      mac.clearCalls();
+  it("moves the jobs to a new version's folder and keeps the one before", () => {
+    const mac = fakeMac();
+    expect(mac.install(appEnv(mac, fakeApp(mac))).status).toBe(0);
+    const next = "2.2.1+aaaaaaaa";
+    mac.clearCalls();
 
-      const r = mac.install(appEnv(mac, fakeApp(mac, next), next));
+    const r = mac.install(appEnv(mac, fakeApp(mac, next), next));
 
-      expect(r.status, r.out).toBe(0);
-      expect(mac.started()).toEqual([...JOBS]);
-      expect(mac.plist("com.kleio.host.link")).toContain(
-        `<string>${join(mac.home, CODE_ROOT, next, "bin/kleio-link-host")}</string>`,
-      );
-      expect(readdirSync(join(mac.home, CODE_ROOT)).sort()).toEqual([VERSION, next]);
-    });
+    expect(r.status, r.out).toBe(0);
+    expect(mac.started()).toEqual([...JOBS]);
+    expect(mac.plist("com.kleio.host.link")).toContain(
+      `<string>${join(mac.home, CODE_ROOT, next, "bin/kleio-link-host")}</string>`,
+    );
+    expect(readdirSync(join(mac.home, CODE_ROOT)).sort()).toEqual([VERSION, next]);
+  });
 
-    it("uninstall removes the jobs and host-code, and keeps the state", () => {
-      const mac = fakeMac();
-      expect(mac.install(appEnv(mac, fakeApp(mac))).status).toBe(0);
-      mac.clearCalls();
+  it("uninstall removes the jobs and host-code, and keeps the state", () => {
+    const mac = fakeMac();
+    expect(mac.install(appEnv(mac, fakeApp(mac))).status).toBe(0);
+    mac.clearCalls();
 
-      const r = mac.install({ KLEIO_HOST_MODE: "app" }, "uninstall");
+    const r = mac.install({ KLEIO_HOST_MODE: "app" }, "uninstall");
 
-      expect(r.status, r.out).toBe(0);
-      for (const label of JOBS) {
-        expect(
-          mac.calls().some((c) => c.endsWith(`bootout gui/${process.getuid?.()}/${label}`)),
-        ).toBe(true);
-      }
-      expect(agents(mac)).toEqual([]);
-      expect(existsSync(join(mac.home, CODE_ROOT))).toBe(false);
-      expect(existsSync(join(mac.home, STATE, "logs"))).toBe(true);
-      expect(mac.calls().some((c) => c.startsWith("tailscale"))).toBe(false);
-    });
+    expect(r.status, r.out).toBe(0);
+    for (const label of JOBS) {
+      expect(
+        mac.calls().some((c) => c.endsWith(`bootout gui/${process.getuid?.()}/${label}`)),
+      ).toBe(true);
+    }
+    expect(agents(mac)).toEqual([]);
+    expect(existsSync(join(mac.home, CODE_ROOT))).toBe(false);
+    expect(existsSync(join(mac.home, STATE, "logs"))).toBe(true);
+    expect(mac.calls().some((c) => c.startsWith("tailscale"))).toBe(false);
+  });
 
-    it("installs no kleio-host command, and refuses a mode it doesn't know", () => {
-      const mac = fakeMac();
+  it("installs no kleio-host command, and refuses a mode it doesn't know", () => {
+    const mac = fakeMac();
 
-      const cli = mac.install({ KLEIO_HOST_MODE: "app" }, "cli");
-      const other = mac.install({ KLEIO_HOST_MODE: "laptop" });
+    const cli = mac.install({ KLEIO_HOST_MODE: "app" }, "cli");
+    const other = mac.install({ KLEIO_HOST_MODE: "laptop" });
 
-      expect(cli.status).toBe(2);
-      expect(existsSync(join(mac.home, ".local/bin"))).toBe(false);
-      expect(other.status).toBe(2);
-      expect(other.out).toContain("KLEIO_HOST_MODE is app or unset");
-      expect(mac.calls()).toEqual([]);
-    });
-  },
-);
+    expect(cli.status).toBe(2);
+    expect(existsSync(join(mac.home, ".local/bin"))).toBe(false);
+    expect(other.status).toBe(2);
+    expect(other.out).toContain("KLEIO_HOST_MODE is app or unset");
+    expect(mac.calls()).toEqual([]);
+  });
+});

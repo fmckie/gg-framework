@@ -155,7 +155,7 @@ const blobDir = (id: string): string => join(home, "Kleio", "blobs", id);
 
 /** The [files] log line starting with `prefix`; the server logs once the response has finished. */
 async function logged(prefix: string): Promise<string | undefined> {
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 500; i++) {
     const hit = logs.find((l) => l.startsWith(prefix));
     if (hit) return hit;
     await new Promise((r) => setTimeout(r, 20));

@@ -11,7 +11,20 @@ export interface FakeSidecar {
   port: number;
   token: string;
   seen: { method: string; url: string; host: string; token: string | undefined }[];
+  /**
+   * Sends a frame to the host's open streams for the session. Like the real
+   * sidecar it keeps nothing: with no stream open the frame is lost, so wait
+   * with whenListening() first.
+   */
   emit(sessionId: string, frame: string): void;
+  /**
+   * Resolves once a stream for the session is open, counting only streams
+   * opened after the first `since` (see opened()): after a host restart, pass
+   * opened() from before it so the old host's closing stream doesn't count.
+   */
+  whenListening(sessionId: string, since?: number): Promise<void>;
+  /** How many streams have been opened for the session so far. */
+  opened(sessionId: string): number;
   /** What GET /routines reports as routine → session (the daemon's own sessions). */
   routineSessions: Record<string, string>;
   routines: { id: string; nextRunAt: number }[];
@@ -104,6 +117,13 @@ let createdCount = 0;
 export async function fakeSidecar(): Promise<FakeSidecar> {
   const token = "sidecar-" + Math.random().toString(36).slice(2);
   const streams = new Map<string, Set<ServerResponse>>();
+  // Per session: how many streams were ever opened, which ones are open (by
+  // their number), and who waits for one.
+  const openedCount = new Map<string, number>();
+  const openNumbers = new Map<string, Set<number>>();
+  const listenWaiters = new Map<string, { since: number; resolve: () => void }[]>();
+  const listening = (sid: string, since: number): boolean =>
+    [...(openNumbers.get(sid) ?? [])].some((n) => n > since);
   let toolCalls = 0;
   const seen: FakeSidecar["seen"] = [];
   const routineSessions: Record<string, string> = {};
@@ -132,7 +152,21 @@ export async function fakeSidecar(): Promise<FakeSidecar> {
       let set = streams.get(sid);
       if (!set) streams.set(sid, (set = new Set()));
       set.add(res);
-      req.on("close", () => set!.delete(res));
+      const n = (openedCount.get(sid) ?? 0) + 1;
+      openedCount.set(sid, n);
+      let open = openNumbers.get(sid);
+      if (!open) openNumbers.set(sid, (open = new Set()));
+      open.add(n);
+      req.on("close", () => {
+        set!.delete(res);
+        open!.delete(n);
+      });
+      const waiting = listenWaiters.get(sid) ?? [];
+      for (const w of waiting) if (w.since < n) w.resolve();
+      listenWaiters.set(
+        sid,
+        waiting.filter((w) => w.since >= n),
+      );
       return;
     }
     if (req.method === "POST" && url.pathname === "/session") {
@@ -206,15 +240,10 @@ export async function fakeSidecar(): Promise<FakeSidecar> {
             typeof reply === "string" ? { text: reply, tools: [] } : reply;
           const say = (type: string, data: unknown = {}): void =>
             api.emit(sid, `data: ${JSON.stringify({ type, data })}`);
-          // Reply once the host is listening on this session's events (up to
-          // 2 s): frames sent to no listener are lost, and a slow CI runner
-          // can open the stream after a 5 ms reply.
-          const started = Date.now();
+          // Reply once the host is listening on this session's events: frames
+          // sent to no listener are lost, and a slow CI runner can open the
+          // stream well after the prompt. No give-up: a lost reply only hangs.
           const replyWhenListened = (): void => {
-            if (!streams.get(sid)?.size && Date.now() - started < 2000) {
-              setTimeout(replyWhenListened, 5);
-              return;
-            }
             say("run_start");
             for (const name of tools) {
               toolCalls += 1;
@@ -225,7 +254,8 @@ export async function fakeSidecar(): Promise<FakeSidecar> {
             if (replyText) say("text_delta", { text: replyText });
             say("run_end", {});
           };
-          setTimeout(replyWhenListened, 5);
+          // As before, a beat after the 202, which the host reads first.
+          void api.whenListening(sid).then(() => setTimeout(replyWhenListened, 5));
         }
       });
       return;
@@ -380,6 +410,15 @@ export async function fakeSidecar(): Promise<FakeSidecar> {
     emit(sid, frame) {
       for (const r of streams.get(sid) ?? []) r.write(frame + "\n\n");
     },
+    whenListening(sid, since = 0) {
+      if (listening(sid, since)) return Promise.resolve();
+      return new Promise((resolve) => {
+        const waiting = listenWaiters.get(sid) ?? [];
+        waiting.push({ since, resolve });
+        listenWaiters.set(sid, waiting);
+      });
+    },
+    opened: (sid) => openedCount.get(sid) ?? 0,
     routineSessions,
     routines,
     routinesDelayMs: 0,
