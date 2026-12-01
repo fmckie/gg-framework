@@ -10,13 +10,12 @@ Kleio packages remain `4.10.1-kleio.1`; published packages and Kleio Desktop pin
 have not changed. See `UPSTREAM.md` and `fork-provenance.json` for the original
 fork point, preservation policy, and pending-merge status.
 
-Keep standalone Manager, Editor/Premiere, Pixel and every language SDK/server,
-Voice, Coder Eyes, Matey, and experiments usable, with their existing commands,
-exports, tests, and workspace membership. Upstream retirement is not permission
-to delete or disable them. Add `gg-app` alongside them: it is the imported
-upstream app, not Kleio Desktop. Its publication workflow must remain guarded
-against running in this fork. No commit, push, publication, global install,
-service restart, or deployment is authorized by local integration work.
+The repository is being cut down to what Kleio for Mac, Kleio for iPhone,
+kleio-host and kleio-link need, plus what they share. Removing a package,
+script, doc or config that none of them reach is allowed in a reviewed cleanup
+PR that leaves `main` green. `LICENSE` keeps the `Copyright (c) 2025 KenKai`
+line and the MIT text. No commit, push, publication, global install, service
+restart, or deployment is authorized without the owner's request.
 
 Use the newer engine's async tool factory, process teardown, write guards,
 redaction, streaming session storage and checkpoint selection. Preserve

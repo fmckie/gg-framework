@@ -323,7 +323,7 @@
         "flags": "giu"
       },
       "expectedOccurrences": {
-        "tracked": 1522,
+        "tracked": 1465,
         "packed": 0
       },
       "bucket": "compatibility",
@@ -413,85 +413,6 @@
       "removeWhen": "Never; append downstream release notes instead of rewriting released history."
     },
     {
-      "id": "historical-goal-evidence-content",
-      "path": "packages/ggcoder/docs/goal-*",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "kenkaiiii|gg-boss|gg-coder|gg coder|ggboss|ggcoder",
-        "flags": "giu"
-      },
-      "expectedOccurrences": {
-        "tracked": 205,
-        "packed": 0
-      },
-      "bucket": "provenance",
-      "owner": "Kleio release engineering",
-      "reason": "Captured goal audit logs, patches, and reports must remain verbatim.",
-      "removeWhen": "Never; these files are immutable audit evidence."
-    },
-    {
-      "id": "historical-goal-evidence-paths",
-      "path": "packages/ggcoder/docs/goal-*",
-      "scope": "path",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "literal": "ggcoder"
-      },
-      "expectedOccurrences": {
-        "tracked": 11,
-        "packed": 0
-      },
-      "bucket": "provenance",
-      "owner": "Kleio release engineering",
-      "reason": "The captured evidence paths retain the upstream directory seam.",
-      "removeWhen": "Only during a separately reviewed repository path migration."
-    },
-    {
-      "id": "historical-fixes-record",
-      "path": "fixes.md",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "kenkaiiii|gg-boss|gg-coder|gg coder|ggboss|ggcoder",
-        "flags": "giu"
-      },
-      "expectedOccurrences": {
-        "tracked": 23,
-        "packed": 0
-      },
-      "bucket": "provenance",
-      "owner": "Kleio release engineering",
-      "reason": "The remediation record documents upstream behavior and commands.",
-      "removeWhen": "Never; supersede it with a new report."
-    },
-    {
-      "id": "historical-deep-audit-report",
-      "path": "scripts/goal-deep-audit/report.md",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "kenkaiiii|gg-boss|gg-coder|gg coder|ggboss|ggcoder",
-        "flags": "giu"
-      },
-      "expectedOccurrences": {
-        "tracked": 11,
-        "packed": 0
-      },
-      "bucket": "provenance",
-      "owner": "Kleio release engineering",
-      "reason": "The deep-audit output is historical evidence rather than current product copy.",
-      "removeWhen": "Never; generate a new dated audit instead."
-    },
-    {
       "id": "coder-source-directory-seam",
       "path": "packages/ggcoder/**",
       "scope": "path",
@@ -503,7 +424,7 @@
         "literal": "ggcoder"
       },
       "expectedOccurrences": {
-        "tracked": 1607,
+        "tracked": 1598,
         "packed": 0
       },
       "bucket": "compatibility",
@@ -2104,7 +2025,7 @@
         "literal": "packages/ggcoder"
       },
       "expectedOccurrences": {
-        "tracked": 43,
+        "tracked": 5,
         "packed": 0
       },
       "bucket": "compatibility",
@@ -3109,44 +3030,6 @@
       "bucket": "provenance",
       "owner": "Kleio framework maintainers",
       "reason": "Reviewed pinned upstream source-directory references, legacy CLI examples, implementation comments, attribution, and test/benchmark fixtures; not package-resolution dependencies.",
-      "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
-    },
-    {
-      "id": "upstream-20260911-48636990cbca",
-      "path": "docs/agent-instructions-audit-2026-09-09.md",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:\\*\\*Location:\\*\\* `packages/ggcoder/assets/skills/tdd/SKILL\\.md:10-18`\\.|\\*\\*Location:\\*\\* `packages/ggcoder/src/core/agent-session\\.ts:1350-1356,1766-1769,2258-2262`; `packages/ggcoder/src/core/regrounding\\.ts:22-32`\\.|\\*\\*Location:\\*\\* `packages/ggcoder/src/core/ideal-review\\.ts:158-175`\\.|\\*\\*Location:\\*\\* `packages/ggcoder/src/core/ideal-review\\.ts:229-231`, compared with `:171-172` and the verification gate\\.|\\*\\*Location:\\*\\* `packages/ggcoder/src/core/skills\\.ts:183-189`\\.|\\*\\*Location:\\*\\* `packages/ggcoder/src/core/skills\\.ts:183-190`; `packages/ggcoder/src/tools/skill\\.ts:49-61`; `packages/ggcoder/src/system-prompt\\.ts:479-505,573-575`\\.|\\*\\*Location:\\*\\* `packages/ggcoder/src/core/style-packs/packs\\.ts:21`\\.|\\*\\*Location:\\*\\* `packages/ggcoder/src/system-prompt\\.ts:159-160`; repeated workflows in `:106-107` and `packages/ggcoder/src/core/ideal-review\\.ts:158-175`\\.|\\*\\*Location:\\*\\* `packages/ggcoder/src/system-prompt\\.ts:161` versus the budget at `:71`\\.|\\*\\*Location:\\*\\* `packages/ggcoder/src/system-prompt\\.ts:442-449`; read-only tool lists in `packages/ggcoder/src/core/bundled-agents\\.ts`\\.|\\*\\*Location:\\*\\* `packages/ggcoder/src/system-prompt\\.ts:455-459,479-505`; `packages/ggcoder/src/core/bundled-agents\\.ts:69-113`\\.|\\*\\*Location:\\*\\* `packages/ggcoder/src/system-prompt\\.ts:58-82`\\.|\\*\\*Location:\\*\\* `packages/ggcoder/src/system-prompt\\.ts:98`; `packages/ggcoder/src/core/agent-session\\.ts:2090-2111`; `packages/ggcoder/src/core/verification-gate\\.ts:407-435`\\.|\\*\\*Location:\\*\\* `packages/ggcoder/src/ui/App\\.tsx:773-823`; `packages/ggcoder/src/core/agent-session\\.ts:3437-3475`; `packages/ggcoder/src/system-prompt\\.ts:564-570`\\.|pnpm --filter @kenkaiiii/ggcoder exec vitest run src/system-prompt\\.test\\.ts src/core/language-detector\\.test\\.ts src/core/ideal-review\\.test\\.ts src/core/skills-routing\\.test\\.ts)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 26
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Dated upstream evidence is retained verbatim; not a claim that this fork published or verified an upstream release.",
-      "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
-    },
-    {
-      "id": "upstream-20260911-efcbe011b89e",
-      "path": "docs/model-audit-2026-09-05.md",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:- ggcoder model switching, context limits, compactor, session compaction: \\*\\*221\\*\\*\\.)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 1
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Dated upstream evidence is retained verbatim; not a claim that this fork published or verified an upstream release.",
       "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
     },
     {
@@ -7192,101 +7075,6 @@
       "owner": "Kleio framework maintainers",
       "reason": "Exact emitted contexts from reviewed source: generated implementation comments/declarations, copied upstream skills, unchanged benchmark fixtures, imported app mentor wording, and their source-map fragments. No allowance for new engine dependency names.",
       "removeWhen": "Review the exact generated artifact against its classified source whenever the build output changes."
-    },
-    {
-      "id": "upstream-20260924-c5e7ac50846f",
-      "path": "bench/ui-library-real-flow/REPORT.md",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:\\| `pnpm --filter @kenkaiiii\\/ggcoder test` \\| 266 files passed, 2 existing skipped; 3,212 tests passed, 17 existing skipped \\||\\| `pnpm build` \\| Passed in workspace dependency order, including gg-ai → gg-agent → ggcoder \\|)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 3
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Pinned upstream text imported by the 2026-09-24 sync (3d36e760): app labels, mentor wording, source references and the upstream benchmark report. The upstream app is distinct from Kleio Desktop; this exception does not cover engine package imports.",
-      "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
-    },
-    {
-      "id": "upstream-20260924-8f223f854074",
-      "path": "bench/ui-library-real-flow/compatibility.test.mjs",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:const require = createRequire\\(new URL\\('\\.\\.\\/\\.\\.\\/packages\\/ggcoder\\/package\\.json', import\\.meta\\.url\\)\\);|const bundled = await build\\(\\{ entryPoints: \\['packages\\/ggcoder\\/src\\/core\\/ui-compatibility\\.ts'\\], bundle: true, write: false, format: 'esm', platform: 'node' \\}\\);)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 2
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Pinned upstream text imported by the 2026-09-24 sync (3d36e760): app labels, mentor wording, source references and the upstream benchmark report. The upstream app is distinct from Kleio Desktop; this exception does not cover engine package imports.",
-      "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
-    },
-    {
-      "id": "upstream-20260924-54568db82c17",
-      "path": "bench/ui-library-real-flow/live-worker.mjs",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:const \\{ AgentSession \\} = await import\\(new URL\\(\"\\.\\.\\/\\.\\.\\/packages\\/ggcoder\\/dist\\/core\\/agent-session\\.js\", import\\.meta\\.url\\)\\.href\\);)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 1
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Pinned upstream text imported by the 2026-09-24 sync (3d36e760): app labels, mentor wording, source references and the upstream benchmark report. The upstream app is distinct from Kleio Desktop; this exception does not cover engine package imports.",
-      "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
-    },
-    {
-      "id": "upstream-20260924-85452f3b825e",
-      "path": "bench/ui-library-real-flow/live.mjs",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:const ggcoderDist = path\\.join\\(repoRoot, \"packages\", \"ggcoder\", \"dist\"\\);)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 2
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Pinned upstream text imported by the 2026-09-24 sync (3d36e760): app labels, mentor wording, source references and the upstream benchmark report. The upstream app is distinct from Kleio Desktop; this exception does not cover engine package imports.",
-      "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
-    },
-    {
-      "id": "upstream-20260924-2c22b60a6db4",
-      "path": "bench/ui-library-real-flow/sidecar.test.mjs",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:const child = spawn\\(process\\.execPath, \\[resolve\\('packages\\/ggcoder\\/dist\\/app-sidecar\\.js'\\)\\], \\{)",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 1
-      },
-      "bucket": "provenance",
-      "owner": "Kleio framework maintainers",
-      "reason": "Pinned upstream text imported by the 2026-09-24 sync (3d36e760): app labels, mentor wording, source references and the upstream benchmark report. The upstream app is distinct from Kleio Desktop; this exception does not cover engine package imports.",
-      "removeWhen": "Only after separately reviewing this exact file and the corresponding compatibility or upstream attribution contract."
     },
     {
       "id": "upstream-20260924-f4fd734276d2",

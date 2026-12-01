@@ -103,7 +103,8 @@ comprehensive security review or a clean-audit claim.
 **2026-09-18 update:** root `pnpm.overrides` now pin `undici@7` ≥7.29, `sharp`
 ≥0.35.4 and `adm-zip` ≥0.6.1, clearing every production alert on a `@kleio/*` path
 (prod 21 → 3, remaining three are Matey-only). Triage and accepted-risk list:
-[`docs/dependency-audit-2026-09-18.md`](docs/dependency-audit-2026-09-18.md).
+[`docs/dependency-audit-2026-09-18.md`](https://github.com/fmckie/gg-framework/blob/2af2fd1be467cbaf60453734bf8b55f25f9a24aa/docs/dependency-audit-2026-09-18.md) (removed
+from `main` in the cleanup; linked at its last commit).
 
 ## Engine 5.64.1 and 5.66.2 integrations (merged)
 

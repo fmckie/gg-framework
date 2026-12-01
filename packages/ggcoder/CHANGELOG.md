@@ -42,7 +42,7 @@
 
 - Engine: everything upstream shipped between 4.10.1 and 5.60.2 (PRs [#1](https://github.com/fmckie/gg-framework/pull/1) and [#2](https://github.com/fmckie/gg-framework/pull/2); provenance in `UPSTREAM.md`), with the `@kleio/*` rename, Kleio branding and `SessionManager.list()` `firstPrompt` carried forward.
 
-- Dependencies ([#3](https://github.com/fmckie/gg-framework/pull/3)): root overrides pin `undici@7` ≥ 7.29.1, `sharp` ≥ 0.35.4 and `adm-zip` ≥ 0.6.1, clearing every production audit alert on a `@kleio/*` path. Triage in `docs/dependency-audit-2026-09-18.md`.
+- Dependencies ([#3](https://github.com/fmckie/gg-framework/pull/3)): root overrides pin `undici@7` ≥ 7.29.1, `sharp` ≥ 0.35.4 and `adm-zip` ≥ 0.6.1, clearing every production audit alert on a `@kleio/*` path. Triage in [`docs/dependency-audit-2026-09-18.md`](https://github.com/fmckie/gg-framework/blob/2af2fd1be467cbaf60453734bf8b55f25f9a24aa/docs/dependency-audit-2026-09-18.md).
 
 - Tests: `bash.test.ts` no longer writes background logs to the real `~/.gg/bg`.
 
