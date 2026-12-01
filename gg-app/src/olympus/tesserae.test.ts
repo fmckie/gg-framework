@@ -151,13 +151,17 @@ describe("a god going back to its tesserae", () => {
         // The feet's lowest already lie on it.
         const drop = Math.max(0, stone.ground - (TOP + stone.cy));
         let last = 0;
+        let wrong: string | null = null;
+        // Every 10 ms step of every stone is checked, but with plain comparisons:
+        // two expect() calls per step made ~243,000 assertions, over 5 s on Windows CI.
         for (let u = stone.fallAt; u <= 1250; u += 10) {
           const f = flightOf(stone, "fall", u, TOP);
           if (!f) break;
-          expect(f.dy).toBeGreaterThanOrEqual(last); // down, and never back up
-          expect(f.dy).toBeLessThanOrEqual(drop + 1e-9); // and not through the floor
+          if (wrong === null && f.dy < last) wrong = `went back up at ${u}ms`; // down, and never back up
+          if (wrong === null && f.dy > drop + 1e-9) wrong = `went through the floor at ${u}ms`; // and not through the floor
           last = f.dy;
         }
+        expect(wrong, `${id}'s stone at ${stone.cx}, ${stone.cy}`).toBeNull();
         expect(last).toBeCloseTo(drop, 6); // it reached the floor
         expect(flightOf(stone, "fall", 1250, TOP)).toBeNull();
       }

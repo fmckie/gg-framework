@@ -942,8 +942,14 @@ describe("host: routine sessions (created by the sidecar, never through the prox
     const H = { [DEVICE_TOKEN_HEADER]: admin.token };
     // The sidecar fired a routine into a session of its own making.
     sidecar.routineSessions["rtn-1"] = "routine-session-A";
-    // Nobody is attached. Wait for the poll, then emit while still unattached.
-    await new Promise((r) => setTimeout(r, 500));
+    // Nobody is attached. The sidecar drops frames nobody is listening for, so wait
+    // until the host's poll has tapped the session (a fixed 500 ms lost all three on
+    // Windows CI), then emit while still unattached.
+    await vi.waitFor(
+      () =>
+        expect(sidecar.seen.some((r) => r.url === "/events?session=routine-session-A")).toBe(true),
+      { timeout: 10_000 },
+    );
     for (const n of [1, 2, 3])
       sidecar.emit("routine-session-A", `data: ${JSON.stringify({ type: "text_delta", n })}`);
     await new Promise((r) => setTimeout(r, 100));
@@ -955,10 +961,16 @@ describe("host: routine sessions (created by the sidecar, never through the prox
     });
     expect(got.filter((x) => x.type === "text_delta").map((x) => x.n)).toEqual([1, 2, 3]);
     // Persisted: a restarted host re-subscribes without asking the sidecar again.
-    expect(JSON.parse(readFileSync(join(home, "sessions.json"), "utf8"))).toContain(
-      "routine-session-A",
+    // The host taps the stream before it writes sessions.json, so wait for the disk too.
+    await vi.waitFor(
+      () =>
+        expect(JSON.parse(readFileSync(join(home, "sessions.json"), "utf8"))).toContain(
+          "routine-session-A",
+        ),
+      { timeout: 10_000 },
     );
-  });
+    // Both waits are on the host, not fixed sleeps; room for a slow runner to finish them.
+  }, 20_000);
 
   it("a poll still in flight when the host stops does nothing once it lands — the next host owns the sessions", async () => {
     // Windows CI: the poll start() kicks off answered AFTER stop(); the dead
