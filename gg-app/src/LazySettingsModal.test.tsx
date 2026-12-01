@@ -24,7 +24,7 @@ vi.mock("./toast", () => ({ toast: vi.fn() }));
 // read anything, so the test still proves settings aren't read before opening.
 beforeAll(async () => {
   await import("./SettingsModal");
-}, 60_000);
+});
 
 afterEach(() => {
   cleanup();
@@ -49,7 +49,7 @@ describe("lazy settings", () => {
     trigger.focus();
     fireEvent.click(trigger);
     // The lazy chunk can take over a second to import under a full parallel run.
-    const dialog = await screen.findByRole("dialog", { name: "Settings" }, { timeout: 5000 });
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const input = within(dialog).getByRole("textbox");
     await waitFor(() => expect((input as HTMLInputElement).value).toBe("/synthetic/projects"));
     fireEvent.change(input, { target: { value: "/synthetic/updated" } });
@@ -59,17 +59,15 @@ describe("lazy settings", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(trigger);
     fireEvent.click(trigger);
-    await screen.findByRole("dialog", { name: "Settings" }, { timeout: 5000 });
+    await screen.findByRole("dialog", { name: "Settings" });
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(trigger);
-    // Each lazy-chunk wait above allows 5 s on its own, so the test as a whole
-    // needs more than vitest's 5 s default (slow Windows runners hit it).
-  }, 20_000);
+  });
 
   it("has no Power switch in Kleio, and never reads this computer's keep-awake setting", async () => {
     render(<SettingsModal onClose={() => {}} />);
-    const dialog = await screen.findByRole("dialog", { name: "Settings" }, { timeout: 5000 });
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
     // Loaded: the projects folder is in, and the Effects section is there.
     await waitFor(() =>
       expect((within(dialog).getByRole("textbox") as HTMLInputElement).value).toBe(
@@ -83,5 +81,5 @@ describe("lazy settings", () => {
     ).toBeNull();
     expect(keepAwake.getKeepAwake).not.toHaveBeenCalled();
     expect(keepAwake.setKeepAwake).not.toHaveBeenCalled();
-  }, 20_000);
+  });
 });

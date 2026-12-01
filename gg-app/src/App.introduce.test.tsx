@@ -122,8 +122,7 @@ function setup({
 }
 
 async function startIntroduction(): Promise<void> {
-  // Settings is its own chunk: allow for a cold import under a full run.
-  fireEvent.click(await screen.findByRole("tab", { name: "Kleio" }, { timeout: 5000 }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Kleio" }));
   fireEvent.click(await screen.findByRole("button", { name: "Start the introduction" }));
 }
 
@@ -165,7 +164,7 @@ describe("Introduce yourself", () => {
       ],
     });
 
-    expect(await screen.findByText(INTRODUCE_LABEL, {}, { timeout: 5000 })).toBeTruthy();
+    expect(await screen.findByText(INTRODUCE_LABEL)).toBeTruthy();
     expect(await screen.findByText(GREETING)).toBeTruthy();
     expect(screen.queryByText(INTRODUCE_PROMPT)).toBeNull();
     expect(sends).not.toHaveBeenCalled();

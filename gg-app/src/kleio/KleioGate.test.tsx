@@ -147,7 +147,7 @@ describe("KleioGate over Kleio's link", () => {
     expect(screen.queryByText(/Tailscale/)).toBeNull();
     // No tap needed: it checks again after a second.
     up = true;
-    await waitFor(() => expect(screen.getByText("the app")).toBeDefined(), { timeout: 3_000 });
+    await waitFor(() => expect(screen.getByText("the app")).toBeDefined());
   });
 
   it("says Kleio isn't running when the host's link answers for it", async () => {

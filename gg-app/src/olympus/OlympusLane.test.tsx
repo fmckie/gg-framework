@@ -75,6 +75,25 @@ function staged(
 /** Long enough for one god to land, greet and walk to its place, and for a second after it. */
 const AT_WORK = 9000;
 const run = (ms: number): LaneGroup[] => [{ agents: agentsAt(MOCK_RUN, ms) }];
+
+/**
+ * Hand a mounted lane its records, re-rendering only when they have changed
+ * since the last it was handed: the same records again change nothing on the
+ * lane, and re-rendering it for them at every step was most of these tests' time.
+ */
+function handOn(
+  view: ReturnType<typeof render>,
+  stage: LaneStage,
+  first: readonly LaneGroup[],
+): (groups: LaneGroup[]) => void {
+  let handed = JSON.stringify(first);
+  return (groups) => {
+    const now = JSON.stringify(groups);
+    if (now === handed) return;
+    handed = now;
+    view.rerender(<OlympusLane groups={groups} stage={stage} />);
+  };
+}
 const gods = (container: HTMLElement): (string | undefined)[] =>
   [...container.querySelectorAll<HTMLElement>(".oly-cell")].map((cell) => cell.dataset.god);
 
@@ -247,12 +266,13 @@ describe("the lane", () => {
   it("follows the records as they change, and shuts when the run is over", () => {
     const stage = staged();
     const view = render(<OlympusLane groups={run(600)} stage={stage} />);
+    const hand = handOn(view, stage, run(600));
     const lane = view.container.querySelector(".oly-lane")!;
     const seen = new Set<string>();
     let ms = 600;
     const step = (to: number): void => {
       for (; ms < to; ms += 100) {
-        view.rerender(<OlympusLane groups={run(ms)} stage={stage} />);
+        hand(run(ms));
         stage.host.advance(100);
         for (const cell of lane.querySelectorAll<HTMLElement>(".oly-cell")) {
           const line = cell.querySelector(".oly-ribbon")?.textContent;
@@ -295,9 +315,10 @@ describe("the lane", () => {
       const stage = staged();
       const at = (ms: number): LaneGroup[] => [{ agents: agentsAt([def], ms) }];
       const view = render(<OlympusLane groups={at(0)} stage={stage} />);
+      const hand = handOn(view, stage, at(0)); // its records change 8 times in the 300 steps
       const seen: string[] = [];
       for (let ms = 0; ms < 30_000; ms += 100) {
-        view.rerender(<OlympusLane groups={at(ms)} stage={stage} />);
+        hand(at(ms));
         stage.host.advance(100);
         const pose = view.container.querySelector<HTMLElement>(".oly-cell")?.dataset.pose;
         // Its greeting and its walk to its place aside.
@@ -394,9 +415,10 @@ describe("reduced motion", () => {
     vi.stubGlobal("matchMedia", matchMedia);
     const stage = staged(11);
     const view = render(<OlympusLane groups={run(0)} stage={stage} />);
+    const hand = handOn(view, stage, run(0));
     const frames: string[] = [];
     for (let ms = 0; ms <= 30_000; ms += 250) {
-      view.rerender(<OlympusLane groups={run(ms)} stage={stage} />);
+      hand(run(ms));
       stage.host.advance(250);
       frames.push(view.container.innerHTML);
     }
@@ -444,8 +466,9 @@ describe("reduced motion: the tesserae", () => {
     function play(): void {
       const stage = staged(11);
       const view = render(<OlympusLane groups={run(0)} stage={stage} />);
+      const hand = handOn(view, stage, run(0));
       for (let ms = 0; ms <= 30_000; ms += 250) {
-        view.rerender(<OlympusLane groups={run(ms)} stage={stage} />);
+        hand(run(ms));
         stage.host.advance(250);
       }
       view.unmount();
@@ -518,10 +541,11 @@ describe("fidgets on the lane", () => {
   /** The run, record by record, until the smith has been at his anvil a while: what was seen of his hammer. */
   function smith(stage: ReturnType<typeof staged>): { cell: HTMLElement; frames: Set<string> } {
     const view = render(<OlympusLane groups={run(600)} stage={stage} />);
+    const hand = handOn(view, stage, run(600));
     const frames = new Set<string>();
     let cell: HTMLElement | null = null;
     for (let ms = 600; ms < 26_000; ms += 20) {
-      if (ms % 100 === 0) view.rerender(<OlympusLane groups={run(ms)} stage={stage} />);
+      if (ms % 100 === 0) hand(run(ms));
       stage.host.advance(20);
       cell = view.container.querySelector<HTMLElement>('.oly-cell[data-god="hephaestus"]') ?? cell;
       if (cell?.dataset.pose === "make") frames.add(cell.dataset.frame ?? "");
@@ -548,10 +572,11 @@ describe("notices on the lane", () => {
   /** The run, record by record: Nike's cell, and every reaction any god was seen in. */
   function watched(stage: ReturnType<typeof staged>): { nike: HTMLElement; seen: Set<string> } {
     const view = render(<OlympusLane groups={run(600)} stage={stage} />);
+    const hand = handOn(view, stage, run(600));
     const seen = new Set<string>();
     let nike: HTMLElement | null = null;
     for (let ms = 600; ms < 30_000; ms += 20) {
-      if (ms % 100 === 0) view.rerender(<OlympusLane groups={run(ms)} stage={stage} />);
+      if (ms % 100 === 0) hand(run(ms));
       stage.host.advance(20);
       nike = view.container.querySelector<HTMLElement>('.oly-cell[data-god="nike"]') ?? nike;
       for (const cell of view.container.querySelectorAll<HTMLElement>(".oly-cell[data-react]"))
@@ -585,10 +610,11 @@ describe("startles on the lane", () => {
     seen: Set<string>;
   } {
     const view = render(<OlympusLane groups={run(600)} stage={stage} />);
+    const hand = handOn(view, stage, run(600));
     const able = new Set<string>();
     const seen = new Set<string>();
     for (let ms = 600; ms < 20_000; ms += 20) {
-      if (ms % 100 === 0) view.rerender(<OlympusLane groups={run(ms)} stage={stage} />);
+      if (ms % 100 === 0) hand(run(ms));
       const cells = [...view.container.querySelectorAll<HTMLElement>(".oly-cell")];
       if (ms % 400 === 0) for (const cell of cells) fireEvent.click(cell);
       stage.host.advance(20);

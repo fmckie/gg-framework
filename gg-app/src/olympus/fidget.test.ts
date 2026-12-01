@@ -1,11 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { CAST, type Fidget, type FidgetMove, type Skill } from "./cast";
 import { deal, fidgetAt, keyed, nextAt, shown, STILL, type Dealt } from "./fidget";
 import { rng } from "./floor";
 import { GODS, type GodId } from "./gods";
-
-// All CPU work, nothing waits: the cast's every pose takes 1s here, 5.7s on CI's runners.
-vi.setConfig({ testTimeout: 15_000 });
 
 const ids = Object.keys(GODS) as GodId[];
 const move = (keys: FidgetMove["keys"], ease = 0, more: Partial<FidgetMove> = {}): FidgetMove => ({
@@ -235,6 +232,8 @@ describe("when a pose will next be drawn otherwise", () => {
   it("never sleeps through a change: for every pose of the cast, nothing is drawn otherwise before the moment it names", () => {
     let slept = 0;
     let woke = 0;
+    // Each look is a plain comparison (tens of thousands of them); one expect names any that changed.
+    const changed: string[] = [];
     for (const id of ids) {
       const god = CAST.gods[id];
       for (const [pose, f] of Object.entries(god.fid) as [Skill, Fidget][]) {
@@ -253,7 +252,8 @@ describe("when a pose will next be drawn otherwise", () => {
           // Asleep from here to there: looked at every 5ms, it is as it was.
           const was = look(b);
           for (let at = b + 5 / god.step; at < next - 1e-6; at += 5 / god.step) {
-            expect(`${id} ${pose} ${look(at)}`).toBe(`${id} ${pose} ${was}`);
+            const now = look(at);
+            if (now !== was) changed.push(`${id} ${pose} at beat ${at}: ${now}, was ${was}`);
             slept += 1;
           }
           b = next;
@@ -261,6 +261,7 @@ describe("when a pose will next be drawn otherwise", () => {
         }
       }
     }
+    expect(changed).toEqual([]);
     expect(slept).toBeGreaterThan(10_000);
     expect(woke).toBeGreaterThan(500);
   });

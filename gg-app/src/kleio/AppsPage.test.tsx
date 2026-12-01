@@ -87,7 +87,7 @@ async function renderPage(): Promise<void> {
   await act(async () => {
     render(<AppsPage />);
   });
-  await screen.findByText("Gmail", {}, { timeout: 2000 });
+  await screen.findByText("Gmail");
 }
 
 describe("logos", () => {
@@ -288,7 +288,7 @@ describe("AppsPage", () => {
 
     fireEvent.change(input, { target: { value: "ak_test" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Gmail", {}, { timeout: 2000 });
+    await screen.findByText("Gmail");
     expect(setSetupKey).toHaveBeenCalledWith("composio", "ak_test");
     expect(listConnections).toHaveBeenCalledTimes(2);
     expect(screen.queryByText("Your apps go here once Composio is set up.")).toBeNull();
@@ -442,7 +442,7 @@ describe("AppsPage's Composio key", () => {
       target: { value: "ak_test" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Gmail", {}, { timeout: 2000 });
+    await screen.findByText("Gmail");
     expect(ask()).toBeTruthy();
   });
 });
@@ -498,7 +498,7 @@ describe("AppsPage's shelf", () => {
     await act(async () => {
       render(<AppsPage />);
     });
-    await waitFor(() => expect(listToolkits).toHaveBeenCalled(), { timeout: 2000 });
+    await waitFor(() => expect(listToolkits).toHaveBeenCalled());
     await act(async () => {});
   }
 
@@ -835,7 +835,7 @@ describe("AppsPage on the iPhone", () => {
     await act(async () => {
       render(<AppsPage />);
     });
-    await screen.findByText("Notion", {}, { timeout: 2000 });
+    await screen.findByText("Notion");
 
     expect(document.querySelector(".ap-page .ap-shelf")).not.toBeNull();
     expect(document.querySelectorAll(".ap-add-list .ap-add-row")).toHaveLength(1);
