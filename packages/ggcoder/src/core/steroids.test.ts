@@ -142,11 +142,11 @@ describe("findSteroidsBinary", () => {
 describe("installSteroids", () => {
   const target = "aarch64-apple-darwin";
   const asset = `steroids-${target}.tar.gz`;
-  const prefix = "https://github.com/KenKaiii/agent-steroids/releases/download/v9.9.9/";
+  const prefix = "https://github.com/fmckie/kleio-steroids/releases/download/v9.9.9/";
 
   function fakeFetch(archive: Buffer, sums: string): typeof fetch {
     const bodies: Record<string, Buffer | string> = {
-      "https://api.github.com/repos/KenKaiii/agent-steroids/releases/latest": JSON.stringify({
+      "https://api.github.com/repos/fmckie/kleio-steroids/releases/latest": JSON.stringify({
         assets: [
           { name: asset, browser_download_url: prefix + asset },
           { name: "SHA256SUMS", browser_download_url: prefix + "SHA256SUMS" },

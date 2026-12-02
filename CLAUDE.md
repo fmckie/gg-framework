@@ -7,8 +7,8 @@ A modular TypeScript framework for building LLM-powered apps—from raw streamin
 The local `sync/upstream-2026-09-11` branch integrates upstream engine 5.59.3 at
 `3a4eb7e83fe19eebc74aa539d5fa940822f8cdd1`, without a package release. All five
 Kleio packages remain `4.10.1-kleio.1`; published packages and Kleio Desktop pins
-have not changed. See `UPSTREAM.md` and `fork-provenance.json` for the original
-fork point, preservation policy, and pending-merge status.
+have not changed. See `UPSTREAM.md` for the original
+fork point and the licence boundary.
 
 The repository is being cut down to what Kleio for Mac, Kleio for iPhone,
 kleio-host and kleio-link need, plus what they share. Removing a package,

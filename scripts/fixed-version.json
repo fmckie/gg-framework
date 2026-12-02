@@ -1,0 +1,12 @@
+{
+  "currentFixedVersion": "5.66.2-kleio.1",
+  "lastImportedVersion": "5.66.2",
+  "releases": {
+    "provenanceOnly": "4.10.1-kleio.0",
+    "kleioRebrand": "4.10.1-kleio.1",
+    "sessionFirstPrompt": "4.10.1-kleio.1",
+    "engine5602": "5.60.2-kleio.1",
+    "engine5641": "5.64.1-kleio.1",
+    "engine5662": "5.66.2-kleio.1"
+  }
+}

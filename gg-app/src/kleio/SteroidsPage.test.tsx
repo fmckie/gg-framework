@@ -42,7 +42,7 @@ const BROKEN_ERROR = [
 ].join("\n");
 const BROKEN: SteroidsStatus = { installed: true, connected: false, error: BROKEN_ERROR };
 const MISSING: SteroidsStatus = { installed: false, connected: false };
-const README = "https://github.com/KenKaiii/agent-steroids#readme";
+const README = "https://github.com/fmckie/kleio-steroids#readme";
 const HINT = "No repos yet. Ask the agent: “curate a Steroids corpus for this project”.";
 
 beforeEach(() => {
