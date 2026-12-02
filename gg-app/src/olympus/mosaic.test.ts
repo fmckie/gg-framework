@@ -98,18 +98,19 @@ describe("a scene laid", () => {
       expect(stones.length).toBeGreaterThan(cells);
       expect(stones.length).toBeLessThanOrEqual(cells + nipped);
       expect(stones.length).toBeGreaterThan(cells + nipped * 0.6);
+      // Thousands of stones: plain comparisons, and one expect names any that fail.
+      const wrong: string[] = [];
       for (const k of stones) {
-        expect(k.pts.length).toBeGreaterThanOrEqual(6);
-        expect(k.pts.length % 2).toBe(0);
-        expect(k.cell.length).toBeGreaterThanOrEqual(6);
+        const at = `${id} stone at ${k.x},${k.y}`;
+        if (!(k.pts.length >= 6)) wrong.push(`${at}: ${k.pts.length} points`);
+        if (k.pts.length % 2 !== 0) wrong.push(`${at}: an odd number of points`);
+        if (!(k.cell.length >= 6)) wrong.push(`${at}: a cell of ${k.cell.length}`);
         // In its cell, in the lane.
-        expect(k.x).toBeGreaterThan(k.from);
-        expect(k.x).toBeLessThan(k.to);
-        expect(k.to).toBeGreaterThan(-1);
-        expect(k.from).toBeLessThan(MOSAIC.w + 1);
-        expect(k.y).toBeGreaterThan(-5);
-        expect(k.y).toBeLessThan(MOSAIC.h);
+        if (!(k.x > k.from && k.x < k.to)) wrong.push(`${at}: outside its cell ${k.from}..${k.to}`);
+        if (!(k.to > -1 && k.from < MOSAIC.w + 1)) wrong.push(`${at}: its cell is off the lane`);
+        if (!(k.y > -5 && k.y < MOSAIC.h)) wrong.push(`${at}: above or below the lane`);
       }
+      expect(wrong).toEqual([]);
     }
   });
 
@@ -157,13 +158,20 @@ describe("a floor set and prised up", () => {
     expect(SET_END).toBe(1580);
     for (const id of SCENES) {
       const floor = lay(id);
+      // Plain comparisons for each stone (toBe is Object.is; toBeCloseTo(v, 9) is within 5e-10).
+      const wrong: string[] = [];
       for (const k of floor.stones) {
-        expect(k.setAt).toBeGreaterThanOrEqual(SET.from);
-        expect(k.setAt + SET.each).toBeLessThanOrEqual(SET_END);
-        expect(downAt(k, "set", k.setAt)).toBe(0);
-        expect(downAt(k, "set", k.setAt + SET.each / 2)).toBeCloseTo(0.5, 9);
-        expect(downAt(k, "set", k.setAt + SET.each)).toBeCloseTo(1, 9);
+        const at = `${id} stone set at ${k.setAt}`;
+        if (!(k.setAt >= SET.from)) wrong.push(`${at}: before ${SET.from}`);
+        if (!(k.setAt + SET.each <= SET_END)) wrong.push(`${at}: down after ${SET_END}`);
+        const start = downAt(k, "set", k.setAt);
+        if (!Object.is(start, 0)) wrong.push(`${at}: ${start} down as it starts`);
+        const half = downAt(k, "set", k.setAt + SET.each / 2);
+        if (!(Math.abs(half - 0.5) < 5e-10)) wrong.push(`${at}: ${half} down halfway`);
+        const end = downAt(k, "set", k.setAt + SET.each);
+        if (!(Math.abs(end - 1) < 5e-10)) wrong.push(`${at}: ${end} down at its end`);
       }
+      expect(wrong).toEqual([]);
       const when = courses(id, floor).map((stones) => mean(stones.map((k) => k.setAt)));
       expect(when[when.length - 1]! - when[0]!).toBeGreaterThan(SET.span * 0.9);
       when.forEach((at, r) => {
@@ -176,15 +184,21 @@ describe("a floor set and prised up", () => {
     expect(LIFT_END).toBe(1150);
     for (const id of SCENES) {
       const floor = lay(id);
+      // Plain comparisons for each stone (toBe is Object.is; toBeCloseTo(v, 9) is within 5e-10).
+      const wrong: string[] = [];
       for (const k of floor.stones) {
-        expect(k.liftAt).toBeGreaterThanOrEqual(0);
-        expect(k.liftAt + LIFT.each).toBeLessThanOrEqual(LIFT_END);
-        expect(downAt(k, "lift", k.liftAt)).toBe(1);
-        expect(downAt(k, "lift", k.liftAt + LIFT.each)).toBeCloseTo(0, 9);
+        const at = `${id} stone lifted at ${k.liftAt}`;
+        if (!(k.liftAt >= 0)) wrong.push(`${at}: before 0`);
+        if (!(k.liftAt + LIFT.each <= LIFT_END)) wrong.push(`${at}: off after ${LIFT_END}`);
+        const start = downAt(k, "lift", k.liftAt);
+        if (!Object.is(start, 1)) wrong.push(`${at}: ${start} down as it starts`);
+        const end = downAt(k, "lift", k.liftAt + LIFT.each);
+        if (!(Math.abs(end - 0) < 5e-10)) wrong.push(`${at}: ${end} down at its end`);
         // Thrown up and off, the way its side of the lane lies.
-        expect(Math.sin(k.angle)).toBeLessThan(0);
-        expect(k.dist).toBeGreaterThanOrEqual(34);
+        if (!(Math.sin(k.angle) < 0)) wrong.push(`${at}: thrown at ${k.angle}, not up`);
+        if (!(k.dist >= 34)) wrong.push(`${at}: thrown ${k.dist}, under 34`);
       }
+      expect(wrong).toEqual([]);
       const when = courses(id, floor).map((stones) => mean(stones.map((k) => k.liftAt)));
       expect(when[0]! - when[when.length - 1]!).toBeGreaterThan(LIFT.span * 0.9);
       when.forEach((at, r) => {

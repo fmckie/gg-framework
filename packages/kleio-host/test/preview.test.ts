@@ -250,7 +250,7 @@ describe("preview server", () => {
     const loggedAfter = async (path: string): Promise<void> => {
       const before = logs.length;
       await get(path);
-      await vi.waitFor(() => expect(logs.length).toBe(before + 1));
+      await vi.waitFor(() => expect(logs.length).toBe(before + 1), { timeout: 10_000 });
     };
     await loggedAfter(`/p/${token}/index.html`);
     await loggedAfter(`/p/${token}`);

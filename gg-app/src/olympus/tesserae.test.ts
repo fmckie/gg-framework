@@ -28,25 +28,34 @@ describe("a pose cut into tesserae", () => {
         const rows = CAST.gods[id].tiles[pose];
         const byCourse = courses(id, pose);
         expect(byCourse.flat()).toHaveLength(cut(id, pose).length);
+        // Every stone checked with plain comparisons (toBe is Object.is; toBeCloseTo(v, 9)
+        // is within 5e-10), and one expect names any that fail.
+        const wrong: string[] = [];
         byCourse.forEach((stones, r) => {
           const [y0, y1, x0, w, chars] = rows[r]!;
           expect(stones).toHaveLength(chars.replace(/-/g, "").length);
           const placed = [...chars].flatMap((ch, i) => (ch === "-" ? [] : [[ch, i] as const]));
           stones.forEach((stone, i) => {
             const [ch, at] = placed[i]!;
-            expect(stone.k).toBe(parseInt(ch, 36));
-            expect(stone.cx).toBeCloseTo(x0 / 10 + (at + 0.5) * (w / 100), 9);
-            expect(stone.cy).toBeCloseTo((y0 + y1) / 20, 9);
+            const where = `${id} ${pose} course ${r} stone ${i}`;
+            if (!Object.is(stone.k, parseInt(ch, 36))) wrong.push(`${where}: ivory ${stone.k}`);
+            const cx = x0 / 10 + (at + 0.5) * (w / 100);
+            if (!(Math.abs(stone.cx - cx) < 5e-10))
+              wrong.push(`${where}: x ${stone.cx}, not ${cx}`);
+            const cy = (y0 + y1) / 20;
+            if (!(Math.abs(stone.cy - cy) < 5e-10))
+              wrong.push(`${where}: y ${stone.cy}, not ${cy}`);
             // Four corners, a joint's width inside its bed and a little out of true.
-            expect(stone.pts).toHaveLength(8);
+            if (stone.pts.length !== 8) wrong.push(`${where}: ${stone.pts.length} corners' values`);
             for (let p = 0; p < 8; p += 2) {
-              expect(Math.abs(stone.pts[p]!)).toBeLessThanOrEqual(w / 200 - 0.3 + 0.2 + 1e-9);
-              expect(Math.abs(stone.pts[p + 1]!)).toBeLessThanOrEqual(
-                (y1 - y0) / 20 - 0.3 + 0.2 + 1e-9,
-              );
+              if (!(Math.abs(stone.pts[p]!) <= w / 200 - 0.3 + 0.2 + 1e-9))
+                wrong.push(`${where}: corner x ${stone.pts[p]} out of its bed`);
+              if (!(Math.abs(stone.pts[p + 1]!) <= (y1 - y0) / 20 - 0.3 + 0.2 + 1e-9))
+                wrong.push(`${where}: corner y ${stone.pts[p + 1]} out of its bed`);
             }
           });
         });
+        expect(wrong).toEqual([]);
       }
     }
   });

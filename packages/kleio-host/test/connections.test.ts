@@ -340,7 +340,7 @@ function linkCall(
 const settle = (ms = 80): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /** Poll until `check` holds, for work the host starts in the background. */
-async function until(check: () => boolean, ms = 5000): Promise<void> {
+async function until(check: () => boolean, ms = 10_000): Promise<void> {
   const t = Date.now();
   while (!check()) {
     if (Date.now() - t > ms) throw new Error("timed out waiting");
@@ -436,8 +436,7 @@ describe("apps: setup", () => {
     withKey();
     // The first apps request sets Composio up (the key just appeared).
     expect((await call("GET", "/kleio/connections")).status).toBe(200);
-    await settle();
-    expect(sidecar.disposed).toContain(h.body.sessionId);
+    await until(() => sidecar.disposed.includes(h.body.sessionId));
     const again = await call("GET", "/kleio/home");
     expect(again.body.sessionId).not.toBe(h.body.sessionId);
   });
@@ -456,7 +455,14 @@ describe("apps: routes", () => {
   beforeEach(async () => {
     withKey();
     host = await startHost();
-    await settle();
+    // Setup at start ends with the MCP entry: the routes below use what it made.
+    await until(() => {
+      try {
+        return Boolean(mcpFile().mcpServers?.composio);
+      } catch {
+        return false;
+      }
+    });
   });
 
   it("lists connections with names and logos", async () => {

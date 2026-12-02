@@ -471,5 +471,5 @@ describe("on this machine", () => {
     else if (result.state === "unknown") {
       expect([["check_failed"], ["unsupported_os"]]).toContainEqual(result.reasons);
     } else expect(result.reasons).toEqual([]);
-  }, 30_000);
+  });
 });

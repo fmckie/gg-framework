@@ -627,7 +627,7 @@ describe("for real on this OS", () => {
     onlyMine(inherited.aces);
     expect(inherited.aces).toHaveLength(1);
     expect(inherited.aces[0]?.flags).toBe("ID");
-  }, 60_000);
+  });
 
   it("ensureSecure takes back what secure/ and a key were open to before", async () => {
     const p = hostPaths(join(home, "host"));
@@ -659,5 +659,5 @@ describe("for real on this OS", () => {
       expect(locked.flags).toContain("P");
       onlyMine(locked.aces);
     }
-  }, 60_000);
+  });
 });

@@ -264,17 +264,10 @@ function backups(w: World): string[] {
 /** The deploy stamp has one-second steps: two deploys need a second between them. */
 const nextSecond = (): Promise<void> => new Promise((done) => setTimeout(done, 1_100));
 
-/**
- * Each test runs whole deploys as shell scripts, about a hundred short-lived
- * processes apiece. One deploy took 3.2 s on a macOS CI runner, so vitest's
- * default 5 s per test is too tight.
- */
-const DEPLOY_TEST_TIMEOUT_MS = 20_000;
-
 /** The scripts need sh, which Windows lacks. */
 const posixOnly = describe.skipIf(process.platform === "win32");
 
-posixOnly("deploy-mini.sh and rollback-mini.sh", { timeout: DEPLOY_TEST_TIMEOUT_MS }, () => {
+posixOnly("deploy-mini.sh and rollback-mini.sh", () => {
   it("keeps the old code in .prev and the state in a snapshot, then deploys", () => {
     const w = world();
     const stateBefore = tree(join(w.mini, STATE));

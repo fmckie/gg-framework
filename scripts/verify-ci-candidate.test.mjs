@@ -81,7 +81,7 @@ function workflowInvariants(source) {
       ...setup,
       [
         ...aptGet,
-        'if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then',
+        "if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then",
         'case "$RUNNER_OS" in',
         "Linux)",
         "apt_get 2m update",
@@ -95,7 +95,7 @@ function workflowInvariants(source) {
         "ffmpeg -version",
         "ffprobe -version",
       ].join("\n"),
-      "pnpm -r test",
+      "pnpm -r --workspace-concurrency=1 test",
       "node packages/ggcoder/dist/cli.js --help\nnode packages/ggcoder/dist/cli.js --version\nnode packages/gg-boss/dist/cli.js --help\nnode packages/gg-boss/dist/cli.js --version",
     ],
     [
@@ -247,7 +247,8 @@ test("focused CI regression checks reject meaningful workflow mutations", () => 
     ["ubuntu-latest, macos-latest, windows-latest", "ubuntu-latest, macos-latest"],
     ["pnpm -r check", "echo removed"],
     ["pnpm -r check", "pnpm -r check || true"],
-    ["pnpm -r test", "pnpm -r test || true"],
+    ["pnpm -r --workspace-concurrency=1 test", "pnpm -r --workspace-concurrency=1 test || true"],
+    ["pnpm -r --workspace-concurrency=1 test", "pnpm -r test"],
     ["timeout-minutes: 30", "timeout-minutes: 60"],
     ["timeout-minutes: 45", "timeout-minutes: 60"],
     ['sudo timeout -k 20s "$limit" apt-get', "sudo apt-get"],

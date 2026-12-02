@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { CAST, CROWN_URLS, FRAME_URLS, POSE_URLS, START_URLS, type Skill } from "./cast";
 import {
   agentsAt,
@@ -25,9 +25,6 @@ import { laneAgents } from "./OlympusLane";
 import { createSim, type Sim } from "./sim";
 import { cutTesserae, dimmed, flightOf, MEDAL } from "./tesserae";
 import type { ToolFamily } from "./tool-family";
-
-// All CPU work on a hand-moved clock, nothing waits: 2.4s at most here, 12.8s on CI's runners.
-vi.setConfig({ testTimeout: 30_000 });
 
 const GREETINGS: Readonly<Record<GodId | "any", readonly string[]>> = {
   any: ["At your service.", "Here, and listening."],
@@ -288,20 +285,29 @@ function settle(s: Stage, n = 1): void {
 const ribbonOf = (cell: HTMLElement | undefined): string | null =>
   cell?.querySelector(".oly-ribbon")?.textContent ?? null;
 
-/** Every place apart from the next by a gap, inside the lane; no figure on another. */
+/**
+ * Every place apart from the next by a gap, inside the lane; no figure on
+ * another. Called at every step of long runs, so each check is a plain
+ * comparison and one expect names whatever failed.
+ */
 function expectApart(peek: FloorPeek): void {
   const sorted = (spans: (readonly [number, number])[]): (readonly [number, number])[] =>
     [...spans].sort((p, q) => p[0] - q[0]);
+  const wrong: string[] = [];
   const places = sorted(peek.gods.flatMap((god) => (god.place ? [god.place] : [])));
   places.forEach((place, i) => {
-    expect(place[0]).toBeGreaterThanOrEqual(16 - 6 - 0.001);
-    expect(place[1]).toBeLessThanOrEqual(peek.width - 16 + 6 + 0.001);
-    if (i) expect(place[0] - places[i - 1]![1]).toBeGreaterThanOrEqual(4 - 0.001);
+    if (!(place[0] >= 16 - 6 - 0.001)) wrong.push(`place ${place} starts left of 10`);
+    if (!(place[1] <= peek.width - 16 + 6 + 0.001))
+      wrong.push(`place ${place} ends right of ${peek.width - 10}`);
+    if (i && !(place[0] - places[i - 1]![1] >= 4 - 0.001))
+      wrong.push(`places ${places[i - 1]} and ${place} are under 4px apart`);
   });
   const figures = sorted(peek.gods.map((god) => god.figure));
   figures.forEach((figure, i) => {
-    if (i) expect(figure[0]).toBeGreaterThan(figures[i - 1]![1]);
+    if (i && !(figure[0] > figures[i - 1]![1]))
+      wrong.push(`figures ${figures[i - 1]} and ${figure} meet`);
   });
+  expect(wrong).toEqual([]);
 }
 
 afterEach(() => {
@@ -925,7 +931,7 @@ describe("places", () => {
         }
       }
     }
-  }, 60_000); // 240 lanes, each with a floor to set: 5.5s here in a full run, 26s on CI
+  });
 
   it("gives a later god the gap with most room, and nobody else moves if there is enough", () => {
     const s = stage();

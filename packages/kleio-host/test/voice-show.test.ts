@@ -256,7 +256,7 @@ const part = (id: string, name: string, headers = PHONE): Promise<Res> =>
 
 /** The show, once its capture has ended. */
 async function settled(id: string): Promise<ShowInfo> {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 1000; i++) {
     const r = await call("GET", `/kleio/voice/show/${id}`);
     const s = info(r);
     if (s.state !== "capturing") return s;

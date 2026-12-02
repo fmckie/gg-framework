@@ -220,6 +220,33 @@ describe("MemoryModal", () => {
     expect(subscribeMock).toHaveBeenCalledOnce();
   });
 
+  it("focuses the editor when Add is clicked as a refresh has just drawn the list", async () => {
+    // A refresh's render is drawn before its effects run; a click in between
+    // must still move focus to the editor that the click opens.
+    const second = { ...numberedMemory(2), text: "Memory number 2" };
+    listMemoriesMock.mockResolvedValueOnce(populatedMemories).mockResolvedValueOnce({
+      ...populatedMemories,
+      memories: [...populatedMemories.memories, second],
+    });
+    render(<MemoryModal onClose={vi.fn()} />);
+    await screen.findByText(KEN_MEMORY);
+    const clicked = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        observer.disconnect();
+        fireEvent.click(screen.getByRole("button", { name: "Add memory" }));
+        resolve();
+      });
+      observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    eventHandler?.({ type: "memory_change", data: { count: 2 } });
+    await clicked;
+
+    const form = screen.getByRole("form", { name: "New memory" });
+    const text = within(form).getByRole("textbox", { name: "Memory" });
+    await waitFor(() => expect(document.activeElement).toBe(text));
+    expect(document.querySelector(".memory-modal .badge")?.textContent).toBe("2");
+  });
+
   it("adds a memory, then returns focus to Add and says so", async () => {
     const added: Memory = {
       id: "memory-2",

@@ -145,8 +145,11 @@ jobs:
           ffprobe -version
 
       - name: Test framework packages
+        # One package at a time: pnpm's default runs 4 at once, each vitest
+        # starting a worker per core less one, so gg-app shared a 4-vCPU
+        # runner with 3 other pools (12 workers) for its first minute.
         run: |
-          pnpm -r test
+          pnpm -r --workspace-concurrency=1 test
 
       - name: Kleio canonical and legacy command smoke
         run: |
