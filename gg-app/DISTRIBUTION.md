@@ -171,22 +171,12 @@ modules and `kleio-link-host` are arm64 builds, and `latest.json` lists only
 
 ## Release pipeline (upstream)
 
-These CI sections are upstream's workflow. It builds only on
-`KenKaiii/gg-framework`, so it never runs for Kleio, and its team ID
-`396M7LY29W` is upstream's.
+Upstream's `release.yml` workflow was deleted when Kleio stopped taking upstream
+code. Kleio releases only through `publish:update` above. The two sections below
+describe that deleted workflow's secrets and signing setup and are kept only as
+reference for a future Windows release workflow.
 
-`.github/workflows/release.yml` runs on a `v*` tag: a matrix (`macos-14` arm64,
-`windows-latest`, `ubuntu-latest`) stages node + sidecar, smoke tests, then
-`tauri-apps/tauri-action` bundles, signs the updater artifacts, uploads them to
-a draft GitHub release, and generates `latest.json` for the updater endpoint in
-`tauri.conf.json`. Linux builds `deb` + `rpm` (AppImage is skipped — its
-`linuxdeploy` step reliably hangs on CI for Node-bundling apps).
-
-Platform coverage: Apple Silicon macOS (signed + notarized), Windows
-(NSIS `.exe` + `.msi`), and Linux (`deb`/`rpm`). Intel macOS is intentionally
-not built — see the matrix comment in `release.yml`.
-
-`.github/workflows/ci.yml`'s `app` job exercises the same cross-OS spawn path on
+`.github/workflows/ci.yml`'s `app` job exercises the cross-OS spawn path on
 every push/PR (stage + bundle + smoke + `cargo test`) without a full bundle.
 
 ### Protected release environment and required secrets (upstream)

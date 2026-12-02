@@ -83,9 +83,7 @@ experiments/prompt-bench/.bench-sandbox-*
 # Keep local scratch scripts private; expose only approved verification tools.
 !/scripts/
 /scripts/*
-!/scripts/upstream-sync.mjs
-!/scripts/upstream-sync-policy.json
-!/scripts/upstream-sync.test.mjs
+!/scripts/fixed-version.json
 !/scripts/verify-ci-candidate.mjs
 !/scripts/verify-ci-candidate.test.mjs
 !/scripts/consumer-contract.mjs

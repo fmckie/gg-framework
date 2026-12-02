@@ -25,29 +25,29 @@ function sameMembers(actual, expected) {
 }
 
 const errors = [];
-const provenance = await readJson("fork-provenance.json");
+const fixed = await readJson("scripts/fixed-version.json");
 const changesets = await readJson(".changeset/config.json");
 const expectedNames = [...FIXED_PACKAGES.keys()];
-const expectedVersion = provenance.downstream?.currentFixedVersion;
-const declaredReleaseVersions = new Set(Object.values(provenance.releases ?? {}));
+const expectedVersion = fixed.currentFixedVersion;
+const declaredReleaseVersions = new Set(Object.values(fixed.releases ?? {}));
 
 // The fixed version is always <imported engine version>-kleio.<n>, so a package
 // never claims an engine it does not contain.
-const engineVersion = provenance.upstream?.lastImportedVersion ?? provenance.upstream?.version;
+const engineVersion = fixed.lastImportedVersion;
 const versionPattern = new RegExp(
   `^${String(engineVersion).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-kleio\\.\\d+$`,
 );
 if (typeof engineVersion !== "string" || !/^\d+\.\d+\.\d+$/.test(engineVersion)) {
   errors.push(
-    `fork-provenance.json upstream.lastImportedVersion must be an exact engine version; received ${JSON.stringify(engineVersion)}`,
+    `scripts/fixed-version.json lastImportedVersion must be an exact engine version; received ${JSON.stringify(engineVersion)}`,
   );
 } else if (typeof expectedVersion !== "string" || !versionPattern.test(expectedVersion)) {
   errors.push(
-    `fork-provenance.json downstream.currentFixedVersion must be a ${engineVersion}-kleio.* version; received ${JSON.stringify(expectedVersion)}`,
+    `scripts/fixed-version.json currentFixedVersion must be a ${engineVersion}-kleio.* version; received ${JSON.stringify(expectedVersion)}`,
   );
 } else if (!declaredReleaseVersions.has(expectedVersion)) {
   errors.push(
-    `fork-provenance.json releases must declare current fixed version ${expectedVersion}`,
+    `scripts/fixed-version.json releases must declare current fixed version ${expectedVersion}`,
   );
 }
 

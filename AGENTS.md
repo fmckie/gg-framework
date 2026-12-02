@@ -16,7 +16,7 @@ boundaries, app architecture, workflows, gotchas).
 CI lives in `.github/workflows/` and **must stay green**. `ci.yml` runs
 build + typecheck + test + sidecar smoke on Linux/macOS/Windows — the Windows
 leg is a blocking gate; never make it pass with `continue-on-error` or skipped
-tests. Release automation (`release.yml`) triggers on `v*` tags; see
+tests. Kleio releases are published from a Mac with `publish:update`; see
 `.gg/commands/release.md`.
 
 Never commit with `--no-verify`.

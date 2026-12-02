@@ -28,7 +28,7 @@ interface Props {
   onStatus: (status: SteroidsStatus) => void;
 }
 
-const README_URL = "https://github.com/KenKaiii/agent-steroids#readme";
+const README_URL = "https://github.com/fmckie/kleio-steroids#readme";
 
 function count(n: number): string {
   return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
