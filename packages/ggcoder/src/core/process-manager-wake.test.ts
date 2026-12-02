@@ -3,7 +3,7 @@
  * notification the moment they hold — no task_output polling. Real processes,
  * because the watcher works off the on-disk log.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -232,6 +232,42 @@ describe("ProcessManager failure wake", () => {
     expect(result.detail).toContain(other.id);
     expect(result.detail).toContain("exited with code 3");
   });
+
+  it(
+    "does not end a wait on another task's exit the agent has already seen",
+    { timeout: 45_000 },
+    async () => {
+      const queue = new AgentNotificationQueue();
+      const pm = await manager(queue);
+      const failed = await pm.start("read line; exit 1", process.cwd());
+      // Hold the failed task's exit alert inside its log read, as a slow disk
+      // does, until a wait on the next task has begun.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const realStat = fs.stat.bind(fs);
+      const stat = vi.spyOn(fs, "stat").mockImplementation((async (file: string, options) => {
+        if (file === failed.logFile) await held;
+        return realStat(file, options);
+      }) as typeof fs.stat);
+      try {
+        await pm.sendInput(failed.id, "go");
+        expect(await pm.waitForExitOrWake(failed.id, 30_000)).toBe("exited");
+
+        const next = await pm.start("read line; exit 0", process.cwd());
+        const waiting = pm.waitForActivity(next.id, 30_000);
+        release();
+        const alert = await waitForNotification(queue, (e) => e.id === failed.id && e.terminal);
+        await pm.sendInput(next.id, "go");
+        expect((await waiting).reason).toBe("exited");
+        // Still delivered, just not as news that interrupts another wait.
+        expect(alert.text).toContain("exited with code 1");
+        expect(alert.urgent).toBe(false);
+      } finally {
+        release();
+        stat.mockRestore();
+      }
+    },
+  );
 
   it(
     "does not raise an alert for a task that was deliberately stopped",

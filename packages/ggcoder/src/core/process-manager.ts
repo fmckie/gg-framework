@@ -30,6 +30,10 @@ export interface BackgroundProcess {
    * "output was read" without an fs stat per check.
    */
   logSize: number;
+  /** The agent has seen this task exit (a wait returned "exited" or a read
+   *  showed it). Its exit alert, which lands after slow log reads, is then
+   *  old news and must not end a wait on another task. */
+  exitSeen?: boolean;
 }
 
 export interface StartResult {
@@ -605,10 +609,12 @@ export class ProcessManager {
     const queue = this.ops.notifications;
     if (!queue) return;
     // A failed exit is news the agent must act on; a deliberate stop is not.
-    const urgent = proc.exitCode !== 0 && !this.stopping.has(proc.id);
+    const failed = proc.exitCode !== 0 && !this.stopping.has(proc.id);
     void (async () => {
       const size = proc.logSize;
       const tail = size > 0 ? await this.readTail(proc.logFile, size) : "";
+      // Decided after the reads: the agent may have seen the exit meanwhile.
+      const urgent = failed && !proc.exitSeen;
       queue.enqueue(
         "process",
         proc.id,
@@ -892,7 +898,10 @@ export class ProcessManager {
     if (!proc) return { reason: "unknown" };
     const child = this.children.get(id);
     // Already terminal (or no live child tracked): nothing to wait on.
-    if (!child || proc.exitCode !== null) return { reason: "exited" };
+    if (!child || proc.exitCode !== null) {
+      proc.exitSeen = true;
+      return { reason: "exited" };
+    }
     if (signal?.aborted) return { reason: "timeout" };
     if (proc.wakeReason) return { reason: proc.wakeReason };
     const bounded = Math.min(Math.max(timeoutMs, 0), MAX_PROCESS_WAIT_MS);
@@ -907,7 +916,10 @@ export class ProcessManager {
       };
       // Registered after start()'s own 'close' handler, so `exitCode` is
       // already set by the time this resolves.
-      const onClose = (): void => settle({ reason: "exited" });
+      const onClose = (): void => {
+        proc.exitSeen = true;
+        settle({ reason: "exited" });
+      };
       const onWake = (reason: WakeReason): void => settle({ reason });
       // Give up the wait when the caller is cancelled; the process itself is
       // left running — this only ends our observation of it.
@@ -965,6 +977,7 @@ export class ProcessManager {
     }
 
     const isRunning = this.children.has(id);
+    if (proc.exitCode !== null) proc.exitSeen = true;
     return { id, isRunning, exitCode: proc.exitCode, output };
   }
 
