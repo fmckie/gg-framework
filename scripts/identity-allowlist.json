@@ -114,150 +114,6 @@
       "removeWhen": "After coordinated source-directory and performance-budget-key migrations update the existing CI gates."
     },
     {
-      "id": "upstream-sync-coder-manifest-path",
-      "path": "scripts/upstream-sync-policy.json",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "literal": "\"packages/ggcoder/package.json\": \"@kleio/coder\","
-      },
-      "expectedOccurrences": {
-        "tracked": 1
-      },
-      "bucket": "compatibility",
-      "owner": "Kleio release engineering",
-      "reason": "The canonical Coder map must address its existing source-directory manifest while enforcing the Kleio package name; this is a filesystem key, not displayed branding.",
-      "removeWhen": "Only after a coordinated source-directory migration updates the manifest repository directory, provenance, and preservation checks."
-    },
-    {
-      "id": "upstream-sync-manager-manifest-path",
-      "path": "scripts/upstream-sync-policy.json",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "literal": "\"packages/gg-boss/package.json\": \"@kleio/manager\""
-      },
-      "expectedOccurrences": {
-        "tracked": 1
-      },
-      "bucket": "compatibility",
-      "owner": "Kleio release engineering",
-      "reason": "The canonical Manager map must address its existing source-directory manifest while enforcing the Kleio package name; renaming the key alone would stop identity validation.",
-      "removeWhen": "Only after a coordinated source-directory migration updates the manifest repository directory, provenance, and preservation checks."
-    },
-    {
-      "id": "upstream-sync-first-prompt-policy-path",
-      "path": "scripts/upstream-sync-policy.json",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "literal": "\"packages/ggcoder/src/core/session-manager-first-prompt.test.ts\""
-      },
-      "expectedOccurrences": {
-        "tracked": 2
-      },
-      "bucket": "compatibility",
-      "owner": "Kleio release engineering",
-      "reason": "The same existing session-title regression test appears once in protectedFiles to reject changes and once in requiredFiles to require baseline coverage for Desktop's firstPrompt contract.",
-      "removeWhen": "Only after moving the compatibility test and updating its protection, baseline requirement, and independent assertion together."
-    },
-    {
-      "id": "upstream-sync-retained-manager-path",
-      "path": "scripts/upstream-sync-policy.json",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "literal": "\"packages/gg-boss\","
-      },
-      "expectedOccurrences": {
-        "tracked": 1
-      },
-      "bucket": "compatibility",
-      "owner": "Kleio release engineering",
-      "reason": "Retained-project validation must name the existing Manager directory recorded in fork provenance so an upstream retirement cannot remove Kleio Manager.",
-      "removeWhen": "Only after an approved Manager directory migration updates workspace membership, provenance, and preservation checks together."
-    },
-    {
-      "id": "upstream-sync-retained-eyes-path",
-      "path": "scripts/upstream-sync-policy.json",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "literal": "\"packages/ggcoder-eyes\","
-      },
-      "expectedOccurrences": {
-        "tracked": 1
-      },
-      "bucket": "compatibility",
-      "owner": "Kleio release engineering",
-      "reason": "The retained perception-probe workspace keeps its existing directory, package, and CLI contracts; this path checks project survival rather than introducing user-facing branding.",
-      "removeWhen": "Only after an approved probe-workspace identity migration updates its consumers, provenance, and preservation checks."
-    },
-    {
-      "id": "upstream-sync-first-prompt-assertion-path",
-      "path": "scripts/upstream-sync.test.mjs",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "literal": "\"packages/ggcoder/src/core/session-manager-first-prompt.test.ts\","
-      },
-      "expectedOccurrences": {
-        "tracked": 1
-      },
-      "bucket": "compatibility",
-      "owner": "Kleio release engineering",
-      "reason": "The independent policy regression asserts that the existing firstPrompt test remains both required and protected; spelling its real path detects policy narrowing.",
-      "removeWhen": "Only after moving the compatibility test and updating this independent assertion alongside the preservation policy."
-    },
-    {
-      "id": "preserved-pixel-release-build",
-      "path": ".github/workflows/release.yml",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "literal": "pnpm --filter @kenkaiiii/gg-pixel build"
-      },
-      "expectedOccurrences": {
-        "tracked": 1
-      },
-      "bucket": "compatibility",
-      "owner": "Framework maintainers",
-      "reason": "The retained Pixel workspace keeps its existing package identity; the upstream-only release job needs that build before Coder.",
-      "removeWhen": "Only after changing the retained package contract and its build dependency."
-    },
-    {
-      "id": "preserved-pixel-release-build-test",
-      "path": "gg-app/scripts/release-workflow.test.mjs",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "literal": "\"pnpm --filter @kenkaiiii/gg-pixel build\","
-      },
-      "expectedOccurrences": {
-        "tracked": 1
-      },
-      "bucket": "compatibility",
-      "owner": "Framework maintainers",
-      "reason": "The release-policy test asserts the retained Pixel build is not omitted.",
-      "removeWhen": "Only after changing the corresponding retained package contract."
-    },
-    {
       "id": "codex-transport-persisted-identity-test",
       "path": "packages/gg-ai/src/providers/openai-codex.test.ts",
       "scope": "content",
@@ -323,7 +179,7 @@
         "flags": "giu"
       },
       "expectedOccurrences": {
-        "tracked": 1465,
+        "tracked": 1449,
         "packed": 0
       },
       "bucket": "compatibility",
@@ -363,33 +219,13 @@
         "flags": "giu"
       },
       "expectedOccurrences": {
-        "tracked": 8,
+        "tracked": 1,
         "packed": 0
       },
       "bucket": "provenance",
       "owner": "Kleio release engineering",
       "reason": "The upstream package map and repository link are immutable fork lineage.",
       "removeWhen": "Never while this repository derives from the recorded upstream baseline."
-    },
-    {
-      "id": "fork-provenance-data",
-      "path": "fork-provenance.json",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "kenkaiiii|gg-boss|gg-coder|gg coder|ggboss|ggcoder",
-        "flags": "giu"
-      },
-      "expectedOccurrences": {
-        "tracked": 9,
-        "packed": 0
-      },
-      "bucket": "provenance",
-      "owner": "Kleio release engineering",
-      "reason": "Exact upstream-to-downstream mappings are required for artifact normalization and attribution.",
-      "removeWhen": "Never while the fork publishes artifacts derived from this upstream baseline."
     },
     {
       "id": "historical-changelogs",
@@ -429,8 +265,8 @@
       },
       "bucket": "compatibility",
       "owner": "Framework maintainers",
-      "reason": "The upstream-sync directory remains packages/ggcoder while the npm package is @kleio/coder.",
-      "removeWhen": "A coordinated git mv updates build scripts, source links, audits, and upstream-sync tooling."
+      "reason": "The repository directory remains packages/ggcoder while the npm package is @kleio/coder.",
+      "removeWhen": "A coordinated git mv updates build scripts, source links and audits."
     },
     {
       "id": "manager-source-directory-seam",
@@ -449,8 +285,8 @@
       },
       "bucket": "compatibility",
       "owner": "Framework maintainers",
-      "reason": "The upstream-sync directory remains packages/gg-boss while the npm package is @kleio/manager.",
-      "removeWhen": "A coordinated git mv updates build scripts, source links, audits, and upstream-sync tooling."
+      "reason": "The repository directory remains packages/gg-boss while the npm package is @kleio/manager.",
+      "removeWhen": "A coordinated git mv updates build scripts, source links and audits."
     },
     {
       "id": "nonspine-eyes-directory-seam",
@@ -508,7 +344,7 @@
       },
       "bucket": "compatibility",
       "owner": "Kleio release engineering",
-      "reason": "The atomic version check maps branded package names to retained upstream-sync directories.",
+      "reason": "The atomic version check maps branded package names to their retained repository directories.",
       "removeWhen": "The corresponding repository directories are migrated."
     },
     {
@@ -5512,25 +5348,6 @@
       },
       "expectedOccurrences": {
         "tracked": 5
-      },
-      "bucket": "compatibility",
-      "owner": "Kleio release engineering",
-      "reason": "Exact preserved source paths, performance artifact IDs/baselines, upstream repository release guard, and historical CI failure explanation. All executable engine build filters use Kleio package identities.",
-      "removeWhen": "Only with a reviewed source-path or performance-artifact migration; never to suppress a failing gate."
-    },
-    {
-      "id": "upstream-20260911-ci-87db21a973ee",
-      "path": ".github/workflows/release.yml",
-      "scope": "content",
-      "targets": [
-        "tracked"
-      ],
-      "match": {
-        "regex": "(?:# silently swallowed by ggcoder's build succeeding after it, and we SHIP|releaseName: \"gg-coder \\$\\{\\{ github\\.ref_name \\}\\}\")",
-        "flags": "gu"
-      },
-      "expectedOccurrences": {
-        "tracked": 2
       },
       "bucket": "compatibility",
       "owner": "Kleio release engineering",

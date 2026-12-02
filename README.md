@@ -5,7 +5,7 @@
 `main` carries upstream engine **5.66.2** (`3f2bb6bc716198dc223365520374363a56bff051`)
 plus selected fixes from later upstream releases. The five fixed `@kleio/*`
 packages are versioned `<engine>-kleio.<n>`, currently **5.66.2-kleio.1**.
-Provenance, the import history and the selected fixes are in [UPSTREAM.md](UPSTREAM.md).
+Where Kleio came from, its licence boundary and a pointer to the full import record are in [UPSTREAM.md](UPSTREAM.md).
 
 This fork maintains standalone **Kleio Manager**, Editor, the Premiere panel,
 Pixel and its language SDKs/server, Voice, Coder Eyes, Matey, and experiments,
@@ -73,7 +73,7 @@ The preferred commands are `kleio-coder` and `kleio-manager`.
 
 The legacy `ggcoder` and `ggboss` executables remain compatibility aliases for existing scripts and installations. They run the same entry points and use the same `.gg` state as `kleio-coder` and `kleio-manager`. Use the Kleio commands in new documentation and automation.
 
-Repository directories remain [`packages/ggcoder`](packages/ggcoder) and [`packages/gg-boss`](packages/gg-boss) to preserve the upstream-sync seam.
+Repository directories remain [`packages/ggcoder`](packages/ggcoder) and [`packages/gg-boss`](packages/gg-boss); renaming them is a coordinated path migration.
 
 ---
 

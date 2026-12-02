@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -12,11 +13,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { candidateMode, reconstructLocal, reconstructPublic } from "./verify-ci-candidate.mjs";
-import { prepareCandidate } from "./upstream-sync.mjs";
 import { isolatedEnvironment } from "./consumer-contract.mjs";
+import { CANONICAL_PACKAGES } from "./identity-audit.mjs";
 
-const POLICY = JSON.parse(readFileSync(new URL("./upstream-sync-policy.json", import.meta.url)));
 const WORKFLOW = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
 
 // Focused source invariants, deliberately not presented as full YAML/schema validation.
@@ -33,14 +32,12 @@ function workflowInvariants(source) {
   assert.match(code, /permissions:\n {2}contents: read\n/);
   assert.equal((code.match(/permissions:/g) ?? []).length, 1);
   assert.match(code, /push:\n {4}branches: \[main\]\n {2}pull_request:\n {4}branches: \[main\]/);
-  assert.match(code, /toJSON\(inputs\) != '\{\}' && 'kleio-reusable-ci' \|\| github.workflow/);
-  assert.match(code, /github.head_ref \|\| github.run_id/);
+  assert.match(
+    code,
+    /group: \$\{\{ github.workflow \}\}-\$\{\{ github.head_ref \|\| github.run_id \}\}/,
+  );
   assert.match(code, /cancel-in-progress: true/);
-  for (const key of ["base_sha", "upstream_sha", "imported_sha", "candidate_sha"])
-    assert.ok(
-      code.includes(`      ${key}:\n        type: string\n        required: true`),
-      "typed-required-input",
-    );
+  assert.doesNotMatch(code, /workflow_call:|inputs/, "no-reusable-inputs");
   const jobs = code.slice(code.indexOf("\njobs:\n") + 7);
   assert.deepEqual(
     [...jobs.matchAll(/^ {2}([\w-]+):$/gm)].map((match) => match[1]),
@@ -53,7 +50,7 @@ function workflowInvariants(source) {
     jobs.slice(jobs.indexOf("\n  app:")),
   ];
   const trustedTests =
-    'node --test "$KLEIO_CONTROL_ROOT/scripts/upstream-sync.test.mjs" "$KLEIO_CONTROL_ROOT/scripts/identity-audit.test.mjs" "$KLEIO_CONTROL_ROOT/scripts/consumer-contract.test.mjs" "$KLEIO_CONTROL_ROOT/scripts/verify-ci-candidate.test.mjs"';
+    'node --test "$KLEIO_CONTROL_ROOT/scripts/identity-audit.test.mjs" "$KLEIO_CONTROL_ROOT/scripts/consumer-contract.test.mjs" "$KLEIO_CONTROL_ROOT/scripts/verify-ci-candidate.test.mjs"';
   // Both apt-get steps share this wrapper, so a slow mirror can't hold a job.
   const aptGet = [
     "apt_get() {",
@@ -150,15 +147,7 @@ function workflowInvariants(source) {
       ),
       "pinned-credential-free-control",
     );
-    assert.ok(section.includes("CANDIDATE_INPUTS: ${{ toJSON(inputs) }}"), "presence-input-mode");
-    assert.ok(
-      section.includes("cache: ${{ steps.candidate.outputs.mode == 'ordinary' && 'pnpm' || '' }}"),
-      "candidate-cache-disabled",
-    );
-    assert.ok(
-      section.includes("package-manager-cache: ${{ steps.candidate.outputs.mode == 'ordinary' }}"),
-      "candidate-auto-cache-disabled",
-    );
+    assert.ok(section.includes("cache: pnpm\n"), "pnpm-store-cache");
     assert.match(section, /cache-dependency-path: subject\/pnpm-lock.yaml/);
     assert.ok(
       section.includes(
@@ -212,13 +201,13 @@ function workflowInvariants(source) {
   assert.ok(sections[2].includes("name: app · ${{ matrix.os }}"));
   assert.ok(
     sections[2].includes(
-      "workspaces: |\n            subject/gg-app/src-tauri\n            subject/packages/kleio-link\n          save-if: ${{ steps.candidate.outputs.mode == 'ordinary' }}",
+      "workspaces: |\n            subject/gg-app/src-tauri\n            subject/packages/kleio-link\n",
     ),
-    "candidate-rust-restore-only",
+    "rust-cache-workspaces",
   );
 }
 
-test("CI keeps all nine blocking executions, trusted inputs, budgets and isolated caches", () =>
+test("CI keeps all nine blocking executions, a pinned checkout, budgets and caches", () =>
   workflowInvariants(WORKFLOW));
 test("focused CI regression checks reject meaningful workflow mutations", () => {
   const consumerStep =
@@ -257,12 +246,9 @@ test("focused CI regression checks reject meaningful workflow mutations", () => 
     ["persist-credentials: false", "persist-credentials: true"],
     ["contents: read", "contents: write"],
     ["  contents: read", "  contents: read\nsecrets: inherit"],
-    ["save-if: ${{ steps.candidate.outputs.mode == 'ordinary' }}", "save-if: true"],
-    ["cache: ${{ steps.candidate.outputs.mode == 'ordinary' && 'pnpm' || '' }}", "cache: pnpm"],
-    [
-      "package-manager-cache: ${{ steps.candidate.outputs.mode == 'ordinary' }}",
-      "package-manager-cache: true",
-    ],
+    ["cache: pnpm\n", "cache: ''\n"],
+    ["            subject/packages/kleio-link\n", ""],
+    ["    branches: [main]\n", "    branches: [main]\n  workflow_call:\n    inputs: {}\n"],
     ["working-directory: subject", "working-directory: control"],
     ["cache: false", "cache: true"],
     ["package_json_file: subject/package.json", "package_json_file: control/package.json"],
@@ -286,124 +272,9 @@ test("focused CI regression checks reject meaningful workflow mutations", () => 
   assert.ok(consumerInTest.indexOf(consumerStep) < consumerInTest.indexOf("\n  verify:\n"));
   assert.throws(() => workflowInvariants(consumerInTest));
 });
-function callerInvariants(source) {
-  const code = source
-    .split("\n")
-    .filter((line) => !line.trimStart().startsWith("#"))
-    .join("\n");
-  assert.deepEqual(
-    [...code.matchAll(/^([\w-]+):/gm)].map((m) => m[1]),
-    ["name", "on", "permissions", "concurrency", "jobs"],
-  );
-  assert.match(code, /^name: Upstream candidate verification\n/);
-  const on = code.slice(code.indexOf("\non:\n"), code.indexOf("\npermissions:\n"));
-  assert.deepEqual(
-    [...on.matchAll(/^ {2}([\w-]+):/gm)].map((m) => m[1]),
-    ["workflow_dispatch"],
-  );
-  assert.match(on, /workflow_dispatch:\n {4}inputs:\n/);
-  const keys = ["base_sha", "upstream_sha", "imported_sha", "candidate_sha"];
-  assert.deepEqual(
-    [...on.matchAll(/^ {6}([\w-]+):/gm)].map((m) => m[1]),
-    keys,
-  );
-  for (const key of keys)
-    assert.ok(
-      on.includes(`      ${key}:\n        type: string\n        required: true`),
-      "direct-required-string-input",
-    );
-  assert.equal(
-    code.slice(code.indexOf("\npermissions:\n"), code.indexOf("\nconcurrency:\n")).trim(),
-    "permissions:\n  contents: read",
-  );
-  assert.equal(
-    code.slice(code.indexOf("\nconcurrency:\n"), code.indexOf("\njobs:\n")).trim(),
-    "concurrency:\n  group: kleio-upstream-dispatch-${{ github.run_id }}\n  cancel-in-progress: true",
-  );
-  assert.doesNotMatch(
-    code,
-    /\b(?:if|secrets|default|steps|strategy|runs-on|continue-on-error):|\|\| true|@main/,
-  );
-  assert.equal(
-    code.slice(code.indexOf("\njobs:\n")).trim(),
-    [
-      "jobs:",
-      "  candidate-ci:",
-      "    uses: ./.github/workflows/ci.yml",
-      "    with:",
-      ...keys.map((key) => `      ${key}: \${{ inputs.${key} }}`),
-    ].join("\n"),
-    "single-pinned-reusable-call-with-no-substitutions",
-  );
-}
-
-test("manual caller passes four required SHAs to only the existing reusable CI with read-only permissions", () => {
-  callerInvariants(
-    readFileSync(new URL("../.github/workflows/upstream-sync.yml", import.meta.url), "utf8"),
-  );
-});
-
-test("manual caller mutations cannot substitute inputs, inherit secrets, mask failures, or duplicate CI", () => {
-  const source = readFileSync(
-    new URL("../.github/workflows/upstream-sync.yml", import.meta.url),
-    "utf8",
-  );
-  const mutations = [
-    ...["base_sha", "upstream_sha", "imported_sha", "candidate_sha"].map((key) =>
-      source.replace(`\${{ inputs.${key} }}`, "${{ github.sha }}"),
-    ),
-    source.replace("workflow_dispatch:", "schedule:"),
-    source.replace("type: string", "type: boolean"),
-    source.replace("required: true", "required: false"),
-    source.replace("contents: read", "contents: write"),
-    source.replace("kleio-upstream-dispatch-", "kleio-reusable-ci-"),
-    source.replace("    with:\n", "    secrets: inherit\n    with:\n"),
-    source.replace("    with:\n", "    if: false\n    with:\n"),
-    source.replace("    with:\n", "    continue-on-error: true\n    with:\n"),
-    source.replace(
-      "uses: ./.github/workflows/ci.yml",
-      "uses: fmckie/gg-framework/.github/workflows/ci.yml@main",
-    ),
-    source + "  duplicate-ci:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test\n",
-    source +
-      "  promotion:\n    needs: candidate-ci\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo success\n",
-  ];
-  for (const mutation of mutations) {
-    assert.notEqual(mutation, source, "mutation-must-change-caller");
-    assert.throws(() => callerInvariants(mutation));
-  }
-});
-
-test("manual caller contexts reject malformed/stale inputs and non-default branches, not skip them", (t) => {
-  const f = fixture(t);
-  const context = {
-    ...f.context,
-    event: "workflow_dispatch",
-    workflowRef: "fmckie/gg-framework/.github/workflows/upstream-sync.yml@refs/heads/main",
-  };
-  assert.equal(candidateMode(f.inputs, context), "candidate");
-  for (const [inputs, change, reason] of [
-    [{ ...f.inputs, base_sha: "main" }, {}, /invalid-candidate-input/],
-    [{ ...f.inputs, base_sha: "f".repeat(40) }, {}, /base-caller-mismatch/],
-    [f.inputs, { ref: "refs/heads/feature" }, /non-default-caller/],
-  ])
-    assert.throws(() => candidateMode(inputs, { ...context, ...change }), reason);
-  assert.throws(
-    () =>
-      reconstructLocal({
-        ...f.options,
-        context,
-        inputs: { ...f.inputs, candidate_sha: "f".repeat(40) },
-      }),
-    /expected-candidate-mismatch/,
-  );
-  assert.equal(existsSync(f.options.destination), false);
-});
-
-const json = (value) => JSON.stringify(value, null, 2) + "\n";
-function fixture(t) {
+function checkout(t) {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "kleio-ci-test-")));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const env = {
     ...isolatedEnvironment(join(home, "home")),
     GIT_AUTHOR_NAME: "Fixture",
@@ -413,146 +284,63 @@ function fixture(t) {
     GIT_AUTHOR_DATE: "@1767225600 +0000",
     GIT_COMMITTER_DATE: "@1767225600 +0000",
   };
-  const repo = join(home, "source.git");
-  function git(args, directory = repo, overrides = {}) {
+  const directory = join(home, "subject");
+  const git = (args) => {
     const result = spawnSync(
       "git",
-      ["-c", "core.hooksPath=" + join(home, "no-hooks"), "--git-dir=" + directory, ...args],
-      {
-        env: { ...env, ...overrides },
-        encoding: "utf8",
-        timeout: 30_000,
-        maxBuffer: 32 * 1024 * 1024,
-      },
+      ["-c", "core.hooksPath=" + join(home, "no-hooks"), "-C", directory, ...args],
+      { env, encoding: "utf8", timeout: 30_000 },
     );
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
-  }
-  git(["init", "--bare", "--template=", repo]);
-  function commit(files, parents = [], message = "fixture\n", overrides = {}) {
-    const indexEnv = { GIT_INDEX_FILE: join(home, "index") };
-    git(["read-tree", "--empty"], repo, indexEnv);
-    for (const [path, content] of files) {
-      const file = join(home, "blob");
-      writeFileSync(file, content);
-      const oid = git(["hash-object", "-w", file]);
-      git(["update-index", "--add", "--cacheinfo", `100644,${oid},${path}`], repo, indexEnv);
-    }
-    const tree = git(["write-tree"], repo, indexEnv);
-    return git(
-      ["commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-m", message],
-      repo,
-      overrides,
-    );
-  }
-  const files = new Map(POLICY.requiredFiles.map((path) => [path, "preserved\n"]));
-  for (const directory of POLICY.retainedProjects) files.set(directory + "/retained.txt", "keep\n");
-  files.set("package.json", json({ name: "fixture", scripts: { test: "node --test" } }));
-  for (const [path, name] of Object.entries(POLICY.canonicalPackages))
+  };
+  const json = (value) => JSON.stringify(value, null, 2) + "\n";
+  const files = new Map([
+    ["package.json", json({ name: "fixture", scripts: { test: "node --test" } })],
+  ]);
+  for (const [path, name] of Object.entries(CANONICAL_PACKAGES))
     files.set(
-      path,
+      path + "/package.json",
       json({
         name,
         version: "5.66.2-kleio.1",
         exports: { ".": "./dist/index.js" },
-        repository: { directory: dirname(path) },
+        repository: { directory: path },
       }),
     );
-  const provenance = {
-    downstream: { scope: "@kleio", currentFixedVersion: "5.66.2-kleio.1" },
-    upstream: { lastImportedCommit: "0".repeat(40) },
-    localIntegration: { preservedProjects: POLICY.retainedProjects },
-    packages: Object.fromEntries(
-      Object.values(POLICY.canonicalPackages).map((name) => ["legacy/" + name, name]),
-    ),
-  };
-  files.set("fork-provenance.json", json(provenance));
-  files.set("ordinary.txt", "baseline\n");
-  const imported = commit(files);
-  const upstreamFiles = new Map(files).set("upstream.txt", "upstream addition\n");
-  const upstream = commit(upstreamFiles, [imported]);
-  const baseFiles = new Map(files).set(
-    "fork-provenance.json",
-    json({ ...provenance, upstream: { lastImportedCommit: imported } }),
-  );
-  const base = commit(baseFiles, [imported]);
-  git(["update-ref", "refs/heads/main", base]);
-  git(["update-ref", "refs/heads/upstream", upstream]);
-  git(["symbolic-ref", "HEAD", "refs/heads/main"]);
-  const upstreamRepo = join(home, "upstream.git");
-  const clone = spawnSync("git", ["clone", "--bare", "--no-hardlinks", repo, upstreamRepo], {
-    env,
-    encoding: "utf8",
-  });
-  assert.equal(clone.status, 0, clone.stderr);
-  git(["symbolic-ref", "HEAD", "refs/heads/upstream"], upstreamRepo);
-  const prepared = prepareCandidate({ repo, base, upstream, imported });
-  assert.equal(prepared.status, "candidate-ready", json(prepared));
-  const inputs = {
-    base_sha: base,
-    upstream_sha: upstream,
-    imported_sha: imported,
-    candidate_sha: prepared.candidate,
-  };
-  const context = {
-    repository: "fmckie/gg-framework",
-    ref: "refs/heads/main",
-    sha: base,
-    event: "push",
-    workflowRef: "fmckie/gg-framework/.github/workflows/caller.yml@refs/heads/main",
-    workflowSha: base,
-  };
-  const options = { repo, upstreamRepo, inputs, context, destination: join(home, "subject") };
-  return {
-    home,
-    repo,
-    upstreamRepo,
-    env,
-    git,
-    commit,
-    files,
-    baseFiles,
-    upstreamFiles,
-    inputs,
-    context,
-    options,
-    prepared,
-  };
+  mkdirSync(directory);
+  git(["init", "--quiet"]);
+  for (const [path, content] of files) {
+    mkdirSync(dirname(join(directory, path)), { recursive: true });
+    writeFileSync(join(directory, path), content);
+  }
+  git(["add", "--all"]);
+  git(["commit", "--quiet", "-m", "fixture"]);
+  return { home, env, directory, sha: git(["rev-parse", "HEAD"]) };
 }
 
-test("trusted shell checks HEAD, propagates pipeline failure and scrubs candidate tokens", (t) => {
-  const f = fixture(t);
-  const result = reconstructLocal(f.options);
+test("trusted shell checks HEAD and the working directory and propagates pipeline failure", (t) => {
+  const f = checkout(t);
   const script = join(f.home, "step.sh");
   const checker = fileURLToPath(new URL("./verify-ci-candidate.mjs", import.meta.url));
-  const env = {
-    ...f.env,
-    KLEIO_CI_ROOT: result.directory,
-    KLEIO_CI_SHA: result.sha,
-    KLEIO_CI_MODE: "candidate",
-    GITHUB_TOKEN: "credential-sentinel",
-    NPM_TOKEN: "credential-sentinel",
-    ACTIONS_RUNTIME_TOKEN: "credential-sentinel",
-    GITHUB_ENV: "command-file-sentinel",
-    NODE_PATH: "workspace-sentinel",
-  };
+  const env = { ...f.env, KLEIO_CI_ROOT: f.directory, KLEIO_CI_SHA: f.sha };
   writeFileSync(script, "node -e 'console.log(JSON.stringify(process.env))'\n");
   const invoke = (overrides = {}) =>
     spawnSync(process.execPath, [checker, "shell", "bash", script], {
-      cwd: result.directory,
+      cwd: f.directory,
       env: { ...env, ...overrides },
       encoding: "utf8",
       timeout: 30_000,
     });
   const positive = invoke();
   assert.equal(positive.status, 0, positive.stderr);
-  assert.doesNotMatch(
-    positive.stdout,
-    /credential-sentinel|command-file-sentinel|workspace-sentinel/,
-  );
   const child = JSON.parse(positive.stdout);
-  assert.notEqual(child.HOME, env.HOME);
-  assert.equal(child.GITHUB_WORKSPACE, result.directory);
+  assert.equal(child.GITHUB_WORKSPACE, f.directory);
+  assert.equal(child.KLEIO_CONTROL_ROOT, fileURLToPath(new URL("../", import.meta.url)));
+  const missing = invoke({ KLEIO_CI_SHA: "" });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /missing-verified-checkout/);
+  assert.equal(missing.stdout, "");
   const wrong = invoke({ KLEIO_CI_SHA: "f".repeat(40) });
   assert.notEqual(wrong.status, 0);
   assert.match(wrong.stderr, /execution-head-mismatch/);
@@ -573,8 +361,7 @@ test("trusted shell checks HEAD, propagates pipeline failure and scrubs candidat
   assert.doesNotMatch(failed.stdout, /must-not-run/);
 
   // Real consumer CLI: valid local packages but missing their built export targets.
-  // Only the disposable fixture changes; the trusted harness and shell run unchanged.
-  writeFileSync(join(result.directory, "pnpm-workspace.yaml"), "packages:\n  - 'packages/*'\n");
+  writeFileSync(join(f.directory, "pnpm-workspace.yaml"), "packages:\n  - 'packages/*'\n");
   writeFileSync(
     script,
     'node "$KLEIO_CONTROL_ROOT/scripts/consumer-contract.mjs" --sha "$KLEIO_CI_SHA" --root .\nprintf must-not-run > consumer-success-marker\n',
@@ -582,13 +369,13 @@ test("trusted shell checks HEAD, propagates pipeline failure and scrubs candidat
   const consumerFailure = invoke();
   assert.equal(consumerFailure.error, undefined);
   assert.equal(consumerFailure.status, 1, consumerFailure.stderr);
-  assert.equal(existsSync(join(result.directory, "consumer-success-marker")), false);
+  assert.equal(existsSync(join(f.directory, "consumer-success-marker")), false);
   const reports = consumerFailure.stderr
     .trim()
     .split(/\r?\n(?=\{)/)
     .map(JSON.parse);
   assert.equal(reports.length, 2);
-  assert.equal(reports[0].candidateSha, f.inputs.candidate_sha);
+  assert.equal(reports[0].candidateSha, f.sha);
   assert.equal(reports[0].status, "failed");
   assert.equal(reports[0].outcomes.at(-1).reason, "missing-packed-target: dist/index.js");
   assert.deepEqual(reports[0].stages, {
@@ -600,174 +387,6 @@ test("trusted shell checks HEAD, propagates pipeline failure and scrubs candidat
     identity: "not-run",
   });
   assert.deepEqual(reports[1], { status: "rejected", reason: "ci-child-failed" });
-});
-
-test("independent local reconstruction checks exact tree, ordered parents and materialized HEAD", (t) => {
-  const f = fixture(t);
-  const result = reconstructLocal(f.options);
-  assert.equal(result.sha, f.prepared.candidate);
-  assert.equal(result.tree, f.prepared.tree);
-  assert.deepEqual(result.parents, [f.inputs.base_sha, f.inputs.upstream_sha]);
-  assert.equal(readFileSync(join(result.directory, "upstream.txt"), "utf8"), "upstream addition\n");
-  assert.equal(
-    f.git(["rev-parse", "HEAD"], join(result.directory, ".git")),
-    f.inputs.candidate_sha,
-  );
-  assert.equal(f.git(["rev-parse", "refs/heads/main"]), f.inputs.base_sha, "source ref unchanged");
-  const second = reconstructLocal({ ...f.options, destination: join(f.home, "other") });
-  assert.equal(second.sha, result.sha);
-});
-
-test("input presence, not SHA truthiness or the caller event, selects candidate mode", (t) => {
-  const f = fixture(t);
-  assert.equal(candidateMode({}, {}), "ordinary");
-  assert.equal(candidateMode(f.inputs, f.context), "candidate");
-  for (const inputs of [
-    { base_sha: "" },
-    { ...f.inputs, candidate_sha: "" },
-    { ...f.inputs, base_sha: "main" },
-    { ...f.inputs, url: "https://example.invalid" },
-  ])
-    assert.throws(
-      () => candidateMode(inputs, f.context),
-      /invalid-(?:candidate-input|verification-options)/,
-    );
-  for (const key of Object.keys(f.inputs)) {
-    const inputs = { ...f.inputs };
-    delete inputs[key];
-    assert.throws(() => candidateMode(inputs, f.context), /invalid-verification-options/);
-  }
-});
-
-test("non-default, privileged, wrong-repository and unpinned caller contexts fail before transport", (t) => {
-  const f = fixture(t);
-  for (const [change, reason] of [
-    [{ ref: "refs/heads/feature" }, /non-default-caller/],
-    [{ event: "pull_request_target" }, /privileged-or-untrusted-caller-event/],
-    [{ event: "workflow_run" }, /privileged-or-untrusted-caller-event/],
-    [{ event: "pull_request" }, /privileged-or-untrusted-caller-event/],
-    [{ repository: "other/project" }, /untrusted-caller-repository/],
-    [{ sha: "f".repeat(40) }, /base-caller-mismatch/],
-    [{ workflowSha: "f".repeat(40) }, /unpinned-caller-workflow/],
-    [
-      { workflowRef: f.context.workflowRef.replace("/main", "/feature") },
-      /non-default-caller-workflow/,
-    ],
-  ])
-    assert.throws(
-      () =>
-        reconstructPublic({
-          inputs: f.inputs,
-          context: { ...f.context, ...change },
-          destination: f.options.destination,
-        }),
-      reason,
-    );
-  assert.throws(
-    () =>
-      reconstructPublic({
-        inputs: f.inputs,
-        context: f.context,
-        destination: f.options.destination,
-        url: "file:///tmp/fixture",
-      }),
-    /invalid-verification-options/,
-  );
-  assert.throws(
-    () => reconstructLocal({ ...f.options, policy: {} }),
-    /invalid-verification-options/,
-  );
-  assert.equal(existsSync(f.options.destination), false);
-});
-
-test("wrong SHA and equal-tree commits with different metadata/parents fail before materialization", (t) => {
-  const f = fixture(t);
-  const mergedFiles = new Map(f.baseFiles).set("upstream.txt", "upstream addition\n");
-  const changed = [
-    "f".repeat(40),
-    f.commit(mergedFiles, [f.inputs.upstream_sha, f.inputs.base_sha]),
-    f.commit(mergedFiles, [f.inputs.base_sha]),
-    f.commit(mergedFiles, [f.inputs.base_sha, f.inputs.upstream_sha], "different message"),
-    f.commit(
-      mergedFiles,
-      [f.inputs.base_sha, f.inputs.upstream_sha],
-      "Local-only upstream candidate; structural checks only",
-      { GIT_COMMITTER_DATE: "@1767225601 +0000" },
-    ),
-  ];
-  for (const sha of changed) {
-    if (sha !== changed[0]) assert.equal(f.git(["rev-parse", sha + "^{tree}"]), f.prepared.tree);
-    assert.throws(
-      () => reconstructLocal({ ...f.options, inputs: { ...f.inputs, candidate_sha: sha } }),
-      /expected-candidate-mismatch/,
-    );
-    assert.equal(existsSync(f.options.destination), false);
-  }
-});
-
-test("advancing source refs retains pinned inputs; rewritten upstream membership rejects", (t) => {
-  const f = fixture(t);
-  const later = f.commit(new Map(f.upstreamFiles).set("later.txt", "not a build input\n"), [
-    f.inputs.upstream_sha,
-  ]);
-  f.git(["update-ref", "refs/heads/upstream", later]);
-  // Copy public fixture objects through a local-only fetch into the independent membership repository.
-  f.git(["fetch", "--no-tags", f.repo, later], f.upstreamRepo);
-  f.git(["update-ref", "refs/heads/upstream", later], f.upstreamRepo);
-  f.git(["update-ref", "refs/heads/main", later]);
-  const result = reconstructLocal(f.options);
-  assert.equal(result.sha, f.inputs.candidate_sha);
-  assert.equal(existsSync(join(result.directory, "later.txt")), false);
-  f.git(["update-ref", "refs/heads/upstream", f.inputs.imported_sha], f.upstreamRepo);
-  assert.throws(
-    () => reconstructLocal({ ...f.options, destination: join(f.home, "rewritten") }),
-    /rewritten-upstream-membership/,
-  );
-  assert.equal(existsSync(join(f.home, "rewritten")), false);
-});
-
-test("missing objects, no-op, conflict and changed verification policy reject without fallback", async (t) => {
-  const f = fixture(t);
-  // A rejected git call names the subcommand and carries git's own reason, so a
-  // CI log never again reads just "rev-parse" with nothing to act on.
-  assert.throws(
-    () => reconstructLocal({ ...f.options, inputs: { ...f.inputs, upstream_sha: "f".repeat(40) } }),
-    (error) =>
-      /^verification-git-failed: cat-file\n/.test(error.message) &&
-      /\nfatal: .*(object|cat-file)/.test(error.message) &&
-      error.message.length < 1200,
-  );
-  assert.throws(
-    () =>
-      reconstructLocal({
-        ...f.options,
-        inputs: { ...f.inputs, upstream_sha: f.inputs.imported_sha },
-      }),
-    /preparation-rejected/,
-  );
-  for (const [label, files, base, reason] of [
-    [
-      "policy",
-      new Map(f.upstreamFiles).set("scripts/upstream-sync-policy.json", "{}\n"),
-      f.inputs.base_sha,
-      /protected-change/,
-    ],
-    [
-      "conflict",
-      new Map(f.upstreamFiles).set("ordinary.txt", "upstream conflict\n"),
-      f.commit(new Map(f.baseFiles).set("ordinary.txt", "fork conflict\n"), [f.inputs.base_sha]),
-      /merge-conflict/,
-    ],
-  ])
-    await t.test(label, () => {
-      const upstream = f.commit(files, [f.inputs.imported_sha]);
-      f.git(["fetch", "--no-tags", f.repo, upstream], f.upstreamRepo);
-      f.git(["update-ref", "refs/heads/upstream", upstream], f.upstreamRepo);
-      const inputs = { ...f.inputs, base_sha: base, upstream_sha: upstream };
-      const context = { ...f.context, sha: base, workflowSha: base };
-      assert.throws(() => reconstructLocal({ ...f.options, inputs, context }), reason);
-      assert.equal(existsSync(f.options.destination), false);
-    });
 });
 
 test("verifier git calls carry safe.directory so a dropped global config cannot reject the pinned checkout", () => {

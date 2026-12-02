@@ -29,8 +29,8 @@ export interface SteroidsStatus {
   error?: string;
 }
 
-const RELEASE_API = "https://api.github.com/repos/KenKaiii/agent-steroids/releases/latest";
-const DOWNLOAD_PREFIX = "https://github.com/KenKaiii/agent-steroids/releases/download/";
+const RELEASE_API = "https://api.github.com/repos/fmckie/kleio-steroids/releases/latest";
+const DOWNLOAD_PREFIX = "https://github.com/fmckie/kleio-steroids/releases/download/";
 /** Same cap as upgrade.rs: applied to the download AND the inflated binary. */
 export const MAX_ASSET_BYTES = 100 * 1024 * 1024;
 const PROBE_TIMEOUT_MS = 5_000;
@@ -168,7 +168,7 @@ export function releaseTarget(
 }
 
 export const CARGO_FALLBACK =
-  "No prebuilt Steroids binary for this platform. Install with: cargo install --git https://github.com/KenKaiii/agent-steroids";
+  "No prebuilt Steroids binary for this platform. Install with: cargo install --git https://github.com/fmckie/kleio-steroids";
 
 /** Check `archive` against the SHA256SUMS line for `name`. */
 export function verifySha256(archive: Uint8Array, sums: string, name: string): void {

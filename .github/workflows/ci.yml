@@ -8,20 +8,6 @@ on:
   # Manual re-run of ordinary CI (no inputs) for when a push run is lost, as
   # one was in the 2026-11-11 Actions outage and could not be cancelled or re-run.
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      base_sha:
-        type: string
-        required: true
-      upstream_sha:
-        type: string
-        required: true
-      imported_sha:
-        type: string
-        required: true
-      candidate_sha:
-        type: string
-        required: true
 
 permissions:
   contents: read
@@ -30,7 +16,7 @@ permissions:
 # updates. Keyed on head_ref for PRs, run_id (never collides) for main pushes
 # and manual runs.
 concurrency:
-  group: ${{ toJSON(inputs) != '{}' && 'kleio-reusable-ci' || github.workflow }}-${{ github.head_ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
 
 # Cross-platform smoke matrix. Every push to main and every PR runs build +
@@ -70,14 +56,11 @@ jobs:
           path: control
 
       - name: Verify and materialize exact checkout
-        id: candidate
         shell: bash
         working-directory: control
-        env:
-          CANDIDATE_INPUTS: ${{ toJSON(inputs) }}
         run: node scripts/verify-ci-candidate.mjs materialize
 
-      # pnpm version comes from the candidate package.json's packageManager field.
+      # pnpm version comes from the subject package.json's packageManager field.
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: subject/package.json
@@ -87,8 +70,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
-          cache: ${{ steps.candidate.outputs.mode == 'ordinary' && 'pnpm' || '' }}
-          package-manager-cache: ${{ steps.candidate.outputs.mode == 'ordinary' }}
+          cache: pnpm
           cache-dependency-path: subject/pnpm-lock.yaml
 
       - name: Install
@@ -184,14 +166,11 @@ jobs:
           path: control
 
       - name: Verify and materialize exact checkout
-        id: candidate
         shell: bash
         working-directory: control
-        env:
-          CANDIDATE_INPUTS: ${{ toJSON(inputs) }}
         run: node scripts/verify-ci-candidate.mjs materialize
 
-      # pnpm version comes from the candidate package.json's packageManager field.
+      # pnpm version comes from the subject package.json's packageManager field.
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: subject/package.json
@@ -201,8 +180,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
-          cache: ${{ steps.candidate.outputs.mode == 'ordinary' && 'pnpm' || '' }}
-          package-manager-cache: ${{ steps.candidate.outputs.mode == 'ordinary' }}
+          cache: pnpm
           cache-dependency-path: subject/pnpm-lock.yaml
 
       - name: Install
@@ -215,7 +193,7 @@ jobs:
 
       - name: Trusted local verification regressions
         run: |
-          node --test "$KLEIO_CONTROL_ROOT/scripts/upstream-sync.test.mjs" "$KLEIO_CONTROL_ROOT/scripts/identity-audit.test.mjs" "$KLEIO_CONTROL_ROOT/scripts/consumer-contract.test.mjs" "$KLEIO_CONTROL_ROOT/scripts/verify-ci-candidate.test.mjs"
+          node --test "$KLEIO_CONTROL_ROOT/scripts/identity-audit.test.mjs" "$KLEIO_CONTROL_ROOT/scripts/consumer-contract.test.mjs" "$KLEIO_CONTROL_ROOT/scripts/verify-ci-candidate.test.mjs"
 
       - name: Packed public consumer contracts
         run: node "$KLEIO_CONTROL_ROOT/scripts/consumer-contract.mjs" --sha "$KLEIO_CI_SHA" --root . --registry-read
@@ -239,8 +217,8 @@ jobs:
 
   # Distribution-critical cross-OS job: stages the per-platform Node runtime,
   # bundles the sidecar, boots it with the bundled runtime (smoke), and runs the
-  # Rust unit tests that gate path/window-chrome resolution. The full
-  # `tauri build` lives in release.yml; this keeps CI fast while still
+  # Rust unit tests that gate path/window-chrome resolution. The full Mac
+  # `tauri build` runs only in releases (publish:update); this keeps CI fast while still
   # exercising the per-OS spawn path that breaks installed bundles.
   app:
     name: app · ${{ matrix.os }}
@@ -267,14 +245,11 @@ jobs:
           path: control
 
       - name: Verify and materialize exact checkout
-        id: candidate
         shell: bash
         working-directory: control
-        env:
-          CANDIDATE_INPUTS: ${{ toJSON(inputs) }}
         run: node scripts/verify-ci-candidate.mjs materialize
 
-      # pnpm version comes from the candidate package.json's packageManager field.
+      # pnpm version comes from the subject package.json's packageManager field.
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: subject/package.json
@@ -284,8 +259,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22.x
-          cache: ${{ steps.candidate.outputs.mode == 'ordinary' && 'pnpm' || '' }}
-          package-manager-cache: ${{ steps.candidate.outputs.mode == 'ordinary' }}
+          cache: pnpm
           cache-dependency-path: subject/pnpm-lock.yaml
 
       # Kleio's link (packages/kleio-link) pins iroh, and gg-app builds it, so
@@ -309,7 +283,6 @@ jobs:
           workspaces: |
             subject/gg-app/src-tauri
             subject/packages/kleio-link
-          save-if: ${{ steps.candidate.outputs.mode == 'ordinary' }}
 
       # Kleio's link and kleio-link-host, on every OS the host runs on.
       - name: Kleio link (format, clippy and tests)

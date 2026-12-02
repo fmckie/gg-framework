@@ -15,8 +15,7 @@
 // the app trusts (plugins.updater.pubkey in src-tauri/tauri.conf.json), that
 // Gatekeeper accepts the app, the update bundle's app and the DMG as notarized
 // (macos-release-checks.mjs), writes latest.json and publishes the four as the
-// GitHub release kleio-v<version> on the repo the updater polls. Not a v* tag:
-// those start Ken's release workflow (.github/workflows/release.yml).
+// GitHub release kleio-v<version> on the repo the updater polls.
 //
 // The updater key is ~/.tauri/kleio-updater.key (or $KLEIO_UPDATER_KEY), its
 // password in the login keychain under the service "kleio-updater" (or
