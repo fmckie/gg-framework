@@ -18,6 +18,14 @@ import { CANONICAL_PACKAGES } from "./identity-audit.mjs";
 
 const WORKFLOW = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
 
+// The test job skips macOS on pull requests and the verify job has none, since
+// the macOS runner shortage that began on 30 November 2026.
+const OS_MATRICES = [
+  `\${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}`,
+  "[ubuntu-latest, windows-latest]",
+  "[ubuntu-latest, macos-latest, windows-latest]",
+];
+
 // Focused source invariants, deliberately not presented as full YAML/schema validation.
 function workflowInvariants(source) {
   const code = source
@@ -34,6 +42,11 @@ function workflowInvariants(source) {
   assert.match(code, /push:\n {4}branches: \[main\]\n {2}pull_request:\n {4}branches: \[main\]/);
   assert.match(
     code,
+    /\n {2}workflow_dispatch:\n {2}schedule:\n {4}- cron: "17 6 \* \* \*"\n/,
+    "daily-run",
+  );
+  assert.match(
+    code,
     /group: \$\{\{ github.workflow \}\}-\$\{\{ github.head_ref \|\| github.run_id \}\}/,
   );
   assert.match(code, /cancel-in-progress: true/);
@@ -42,7 +55,7 @@ function workflowInvariants(source) {
   assert.deepEqual(
     [...jobs.matchAll(/^ {2}([\w-]+):$/gm)].map((match) => match[1]),
     ["test", "verify", "app"],
-    "nine-blocking-executions-only",
+    "three-blocking-jobs-only",
   );
   const sections = [
     jobs.slice(0, jobs.indexOf("\n  verify:")),
@@ -134,7 +147,11 @@ function workflowInvariants(source) {
     assert.ok(section.includes(`timeout-minutes: ${[30, 30, 45][index]}`), "existing-budget");
     assert.match(section, /runs-on: \$\{\{ matrix.os \}\}/);
     assert.match(section, /fail-fast: false/);
-    assert.match(section, /os: \[ubuntu-latest, macos-latest, windows-latest\]/);
+    assert.deepEqual(
+      [...section.matchAll(/^ {8}os: (.+)$/gm)].map((m) => m[1]),
+      [OS_MATRICES[index]],
+      "os-matrix",
+    );
     assert.ok(
       section.includes(
         'shell: node "${{ github.workspace }}/control/scripts/verify-ci-candidate.mjs" shell bash {0}',
@@ -207,7 +224,7 @@ function workflowInvariants(source) {
   );
 }
 
-test("CI keeps all nine blocking executions, a pinned checkout, budgets and caches", () =>
+test("CI keeps its blocking executions (seven per PR, eight on main), a pinned checkout, budgets and caches", () =>
   workflowInvariants(WORKFLOW));
 test("focused CI regression checks reject meaningful workflow mutations", () => {
   const consumerStep =
@@ -234,6 +251,15 @@ test("focused CI regression checks reject meaningful workflow mutations", () => 
     ["  test:\n", "  test:\n    if: false\n"],
     ["  verify:\n", "  verify:\n    if: false\n"],
     ["ubuntu-latest, macos-latest, windows-latest", "ubuntu-latest, macos-latest"],
+    ['    - cron: "17 6 * * *"\n', ""],
+    ["os: [ubuntu-latest, windows-latest]", "os: [ubuntu-latest]"],
+    ["os: [ubuntu-latest, windows-latest]", "os: [ubuntu-latest, macos-latest, windows-latest]"],
+    [`'["ubuntu-latest", "windows-latest"]'`, `'["ubuntu-latest"]'`],
+    [
+      `'["ubuntu-latest", "macos-latest", "windows-latest"]'`,
+      `'["ubuntu-latest", "windows-latest"]'`,
+    ],
+    ["github.event_name == 'pull_request'", "github.event_name == 'push'"],
     ["pnpm -r check", "echo removed"],
     ["pnpm -r check", "pnpm -r check || true"],
     ["pnpm -r --workspace-concurrency=1 test", "pnpm -r --workspace-concurrency=1 test || true"],

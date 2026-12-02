@@ -136,6 +136,16 @@ pnpm --filter @kleio/agent build
 pnpm --filter @kleio/coder build
 ```
 
+## CI
+
+`.github/workflows/ci.yml` must stay green. Every pull request runs the test
+and verify jobs on Linux and Windows, and the app job on Linux, macOS and
+Windows. The full test suite on macOS runs only after merge (push to `main`),
+daily and on manual runs, so it must pass locally on a Mac (`pnpm test`)
+before a PR merges. This is because of the macOS runner shortage that began on
+30 November 2026; revisit it when capacity returns. The Windows leg is a
+blocking gate: no `continue-on-error`, no skipped tests.
+
 ## Publishing to npm (Changesets)
 
 Versioning + publishing is managed by [Changesets](https://github.com/changesets/changesets).
