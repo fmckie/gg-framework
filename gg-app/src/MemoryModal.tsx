@@ -62,7 +62,7 @@ type SaveRequest =
   | { tab: "memories"; id: string | null; input: MemoryInput }
   | { tab: "jiwa"; id: string | null; input: JiwaInput };
 
-/** Where focus goes after the next render. */
+/** Where focus goes after the render that makes the request. */
 type FocusRequest = { kind: "editor" } | { kind: "add" } | { kind: "edit"; id: string };
 
 const EMPTY_MEMORY_SNAPSHOT: MemorySnapshot = { memories: [], softLimit: 60, hardLimit: 90 };
@@ -185,7 +185,7 @@ export function MemoryModal({ onClose }: Props): React.ReactElement {
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const editorTextRef = useRef<HTMLTextAreaElement>(null);
   const editButtonsRef = useRef(new Map<string, HTMLButtonElement>());
-  const focusRequestRef = useRef<FocusRequest | null>(null);
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
 
   const refreshMemories = useCallback(async (): Promise<void> => {
     try {
@@ -218,13 +218,14 @@ export function MemoryModal({ onClose }: Props): React.ReactElement {
     });
   }, [refreshJiwa, refreshMemories]);
 
-  // Runs after every render: a focus request is made together with the state
-  // change that renders its target. Without a target, focus stays in the
-  // dialog on the active tab rather than dropping to the page behind it.
+  // A focus request is state set with the change that renders its target, so
+  // this runs after that render. (A ref was taken by the next effects to run,
+  // which could be those of a refresh committed just before the click.)
+  // Without a target, focus stays in the dialog on the active tab rather than
+  // dropping to the page behind it.
   useEffect(() => {
-    const request = focusRequestRef.current;
+    const request = focusRequest;
     if (!request) return;
-    focusRequestRef.current = null;
     const fallback =
       addButtonRef.current ??
       (activeTabRef.current === "memories" ? memoryTabRef.current : jiwaTabRef.current);
@@ -235,7 +236,7 @@ export function MemoryModal({ onClose }: Props): React.ReactElement {
           ? (editButtonsRef.current.get(request.id) ?? fallback)
           : fallback;
     target?.focus();
-  });
+  }, [focusRequest]);
 
   const remove = useCallback(async (tab: BrainTab, entry: BrainEntry): Promise<void> => {
     const key = `${tab}:${entry.id}`;
@@ -265,12 +266,12 @@ export function MemoryModal({ onClose }: Props): React.ReactElement {
     setDrafts((current) => ({ ...current, [tab]: openDraft(entry) }));
     // Cleared so the next save is announced even when it reads the same.
     setAnnouncement("");
-    focusRequestRef.current = { kind: "editor" };
+    setFocusRequest({ kind: "editor" });
   };
 
   const closeEditor = (tab: BrainTab, draft: Draft): void => {
     setDrafts((current) => ({ ...current, [tab]: null }));
-    focusRequestRef.current = draft.id === null ? { kind: "add" } : { kind: "edit", id: draft.id };
+    setFocusRequest(draft.id === null ? { kind: "add" } : { kind: "edit", id: draft.id });
   };
 
   const save = async (tab: BrainTab, draft: Draft): Promise<void> => {
@@ -294,13 +295,12 @@ export function MemoryModal({ onClose }: Props): React.ReactElement {
         `${tab === "memories" ? "Memory" : "Instruction"} ${request.id === null ? "added" : "saved"}.`,
       );
       if (activeTabRef.current === tab) {
-        focusRequestRef.current =
-          request.id === null ? { kind: "add" } : { kind: "edit", id: savedId };
+        setFocusRequest(request.id === null ? { kind: "add" } : { kind: "edit", id: savedId });
       }
     } catch (cause) {
       // The draft stays, with the reason under its buttons.
       patchDraft(tab, { saving: false, error: saveFailure(cause) });
-      if (activeTabRef.current === tab) focusRequestRef.current = { kind: "editor" };
+      if (activeTabRef.current === tab) setFocusRequest({ kind: "editor" });
     }
   };
 

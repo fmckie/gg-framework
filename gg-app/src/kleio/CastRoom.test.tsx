@@ -225,6 +225,19 @@ describe("the room on the iPhone", () => {
 });
 
 describe("the room at rest", () => {
+  it("keeps one copy of each message when a poll answers with ones it already has", async () => {
+    vi.useFakeTimers({ now: CAST_NOW, toFake: ["Date", "setInterval", "clearInterval"] });
+    await draw(4, QUIET);
+    const count = log().querySelectorAll(".cast-msg").length;
+    expect(count).toBeGreaterThan(0);
+    // The host is asked again, and (as when two polls overlap) sends them all.
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(listGroupMessages).toHaveBeenCalledTimes(3);
+    expect(log().querySelectorAll(".cast-msg")).toHaveLength(count);
+  });
+
   it("has no baton, no dots and no steps, and counts its members in the header", async () => {
     await draw(4, QUIET);
     expect(baton()).toBeNull();

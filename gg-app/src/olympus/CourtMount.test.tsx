@@ -35,7 +35,8 @@ describe("where the courtyard goes in a goal's Workers view", () => {
     document.documentElement.classList.add("platform-ios");
     const { container } = render(<CourtMount agents={agents} hearth="working" />);
     expect(container.innerHTML).toBe("");
-    await waitFor(() => expect(container.querySelector(".oly-court")).not.toBeNull());
+    // The frame is drawn a beat before the effect that builds the stage in it.
+    await waitFor(() => expect(container.querySelector(".oly-court .oly-terrace")).not.toBeNull());
     expect(courtChunk.loads).toBe(1);
     expect(container.childElementCount).toBe(1);
     const court = container.firstElementChild!;
@@ -48,7 +49,7 @@ describe("where the courtyard goes in a goal's Workers view", () => {
   it("on the desktop: the same stage, from the same chunk", async () => {
     document.documentElement.classList.add("platform-macos");
     const { container } = render(<CourtMount agents={agents} hearth="working" />);
-    await waitFor(() => expect(container.querySelector(".oly-court")).not.toBeNull());
+    await waitFor(() => expect(container.querySelector(".oly-court .oly-terrace")).not.toBeNull());
     await settle();
     expect(courtChunk.loads).toBe(1);
     const court = container.firstElementChild!;

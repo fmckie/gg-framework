@@ -135,8 +135,10 @@ export function useGroupChat(group: Group, blobs: readonly Blob[]) {
         if (!live) return;
         // A new session (from any device) clears what came before it.
         const cleared = Math.max(clearedThrough.current, page.clearedThrough ?? 0);
-        const fresh = page.messages.filter((m) => m.seq > cleared);
-        if (page.messages.length) lastSeq.current = page.lastSeq;
+        // Only what is newer than what we hold: two polls in flight (a slow
+        // host) both ask from the same point and both answer with it.
+        const fresh = page.messages.filter((m) => m.seq > Math.max(cleared, lastSeq.current));
+        if (page.messages.length) lastSeq.current = Math.max(lastSeq.current, page.lastSeq);
         if (fresh.length || cleared > clearedThrough.current) {
           clearedThrough.current = cleared;
           setMessages((cur) => [...cur.filter((m) => m.seq > cleared), ...fresh]);
