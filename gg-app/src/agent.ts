@@ -1126,6 +1126,11 @@ export interface AuthProvider {
   priorityNote?: string;
   /** Per-method guidance — only set when a provider offers a real choice. */
   methodGuidance?: AuthMethodGuidance[];
+  /**
+   * Set when the provider's API key isn't a plain, confirmed one. `unchecked`:
+   * saved without the provider confirming it, and not yet used for a reply.
+   */
+  keyState?: "unchecked";
 }
 
 /**
@@ -1146,6 +1151,11 @@ export interface AuthStatusResult {
   error: string | null;
   /** A local endpoint answered with a model (absent from older builds). */
   localConnected?: boolean;
+  /**
+   * The provider this window is signing in to on the host right now, or null.
+   * Undefined when unknown: the list couldn't be read, or the host is older.
+   */
+  signIn?: string | null;
 }
 
 /** `authStatus`, keeping the reason when the list couldn't be read. */
@@ -1155,11 +1165,13 @@ export async function authStatusWithError(): Promise<AuthStatusResult> {
       providers?: AuthProvider[];
       error?: string;
       localConnected?: boolean;
+      signIn?: string | null;
     }>("app_auth_status");
     return {
       providers: res.providers ?? [],
       error: res.error ?? null,
       localConnected: res.localConnected === true,
+      ...(res.signIn !== undefined ? { signIn: res.signIn } : {}),
     };
   } catch (e) {
     await logError(`app_auth_status failed: ${String(e)}`);
@@ -1199,6 +1211,20 @@ export async function authOAuthStart(provider: string): Promise<void> {
 export async function authOAuthCode(code: string): Promise<void> {
   await waitForReady();
   await invoke("agent_auth_oauth_code", { code });
+}
+
+/**
+ * Stop this window's sign-in for `provider` on the host, so the next one can
+ * start. Best effort and never throws: it runs as the sign-in window closes,
+ * and with nothing to stop there is nothing to report. No `waitForReady`: a
+ * sign-in that is waiting was started on a host that was already up.
+ */
+export async function authOAuthCancel(provider: string): Promise<void> {
+  try {
+    await invoke("agent_auth_oauth_cancel", { provider });
+  } catch (e) {
+    await logError(`agent_auth_oauth_cancel failed: ${String(e)}`);
+  }
 }
 
 /** How the user answered an MCP server's request for input. */
