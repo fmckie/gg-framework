@@ -760,6 +760,52 @@ describe("AuthStorage — xAI dual credential (Grok OAuth vs. API key)", () => {
   });
 });
 
+describe("AuthStorage — a key saved without a check", () => {
+  it("keeps the mark on disk until the key serves a reply, then drops it once", async () => {
+    const storage = await makeStorage();
+    await storage.setCredentials("sakana", {
+      accessToken: "a-key",
+      refreshToken: "",
+      expiresAt: Date.now() + 60_000,
+      unchecked: true,
+    });
+    const onDisk = async (): Promise<Record<string, Record<string, unknown>>> =>
+      JSON.parse(await fs.readFile(storage.path, "utf-8")) as Record<
+        string,
+        Record<string, unknown>
+      >;
+    expect((await onDisk()).sakana?.unchecked).toBe(true);
+    // Marked or not, the key is usable: it has to work once to be proved.
+    expect(await storage.hasProviderAuth("sakana")).toBe(true);
+    expect((await storage.resolveCredentials("sakana")).accessToken).toBe("a-key");
+
+    expect(await storage.confirmKeyWorks("sakana")).toBe(true);
+    expect(await onDisk()).toEqual({
+      sakana: expect.not.objectContaining({ unchecked: expect.anything() }),
+    });
+    expect((await onDisk()).sakana?.accessToken).toBe("a-key");
+    // Nothing left to clear: no second write.
+    const before = (await fs.stat(storage.path)).mtimeMs;
+    expect(await storage.confirmKeyWorks("sakana")).toBe(false);
+    expect(await storage.confirmKeyWorks("never-saved")).toBe(false);
+    expect((await fs.stat(storage.path)).mtimeMs).toBe(before);
+  });
+
+  it("clears a mark another window's storage wrote", async () => {
+    const storage = await makeStorage();
+    await storage.load();
+    const other = new AuthStorage(storage.path);
+    await other.setCredentials("sakana", {
+      accessToken: "a-key",
+      refreshToken: "",
+      expiresAt: Date.now() + 60_000,
+      unchecked: true,
+    });
+    expect(await storage.confirmKeyWorks("sakana")).toBe(true);
+    expect((await other.getCredentials("sakana"))?.unchecked).toBeUndefined();
+  });
+});
+
 describe("AuthStorage — clearRejectedApiKey", () => {
   it("drops a rejected provider key but keeps a local endpoint's key", async () => {
     const storage = await makeStorage();

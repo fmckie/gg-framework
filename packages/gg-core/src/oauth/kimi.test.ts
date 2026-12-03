@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { refreshKimiToken } from "./kimi.js";
+import { LoginCancelledError } from "./cancel.js";
+import { loginKimi, refreshKimiToken } from "./kimi.js";
 
 const originalFetch = globalThis.fetch;
 
@@ -52,5 +53,41 @@ describe("refreshKimiToken", () => {
     ) as unknown as typeof fetch;
 
     await expect(refreshKimiToken("dead-refresh")).rejects.toThrow(/\(401\)/);
+  });
+});
+
+describe("loginKimi cancel", () => {
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it("stops polling at once when the signal aborts", async () => {
+    const fetchMock = vi.fn(async (url: string | URL) =>
+      String(url).endsWith("/api/oauth/device_authorization")
+        ? jsonResponse({
+            device_code: "dev-code",
+            user_code: "WXYZ-9876",
+            verification_uri: "https://kimi.com/device",
+            interval: 30,
+          })
+        : jsonResponse({ error: "authorization_pending" }, 400),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const controller = new AbortController();
+    const onOpenUrl = vi.fn();
+
+    const started = Date.now();
+    const login = loginKimi({
+      onOpenUrl,
+      onStatus: () => {},
+      onPromptCode: async () => "",
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(onOpenUrl).toHaveBeenCalled());
+    controller.abort();
+
+    await expect(login).rejects.toBeInstanceOf(LoginCancelledError);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

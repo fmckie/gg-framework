@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { resolveEnvironmentAlias } from "../product-profile.js";
 import { generatePKCE } from "./pkce.js";
 import { oauthRequestSignal } from "./request-timeout.js";
+import { LoginCancelledError, cancellableSleep, raceCancel, throwIfCancelled } from "./cancel.js";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "./types.js";
 
 const CLIENT_ID_ENV = "KLEIO_CODER_GEMINI_OAUTH_CLIENT_ID";
@@ -92,6 +93,8 @@ class CodeAssistHttpError extends Error {
 }
 
 export async function loginGemini(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials> {
+  const { signal } = callbacks;
+  throwIfCancelled(signal);
   const { clientId, clientSecret } = getGeminiOAuthClientCredentials();
   const { verifier, challenge } = await generatePKCE();
   const state = crypto.randomBytes(32).toString("hex");
@@ -111,24 +114,33 @@ export async function loginGemini(callbacks: OAuthLoginCallbacks): Promise<OAuth
   let code: string;
   try {
     code = await loginWithServer(url.toString(), redirectUri, state, callbacks);
-  } catch {
+  } catch (err) {
+    // Cancelled is the end, not a reason to fall back to the paste prompt.
+    if (err instanceof LoginCancelledError) throw err;
     callbacks.onOpenUrl(url.toString());
-    const raw = await callbacks.onPromptCode(
-      "Could not start local server. Paste the callback URL or code from the browser:",
+    const raw = await raceCancel(
+      callbacks.onPromptCode(
+        "Could not start local server. Paste the callback URL or code from the browser:",
+        signal,
+      ),
+      signal,
     );
     const parsed = parseAuthorizationInput(raw);
     if (!parsed.code) {
-      throw new Error("No authorization code found in input.");
+      throw new Error("No authorization code found in input.", { cause: err });
     }
     if (parsed.state && parsed.state !== state) {
-      throw new Error("Invalid state. Please try again.");
+      throw new Error("Invalid state. Please try again.", { cause: err });
     }
     code = parsed.code;
   }
 
-  const creds = await exchangeGeminiCode(code, verifier, redirectUri, clientId, clientSecret);
+  const creds = await raceCancel(
+    exchangeGeminiCode(code, verifier, redirectUri, clientId, clientSecret),
+    signal,
+  );
   callbacks.onStatus("Setting up Gemini Code Assist access...");
-  const projectId = await setupCodeAssistProject(creds.accessToken, callbacks);
+  const projectId = await raceCancel(setupCodeAssistProject(creds.accessToken, callbacks), signal);
 
   return {
     ...creds,
@@ -215,6 +227,7 @@ async function loginWithServer(
 
   return new Promise<string>((resolve, reject) => {
     let receivedCode: string | null = null;
+    let cancelled = false;
 
     const server = http.createServer((req, res) => {
       const url = new URL(req.url || "", redirect.origin);
@@ -248,10 +261,21 @@ async function loginWithServer(
     }, 120_000);
     timeout.unref();
 
+    const onCancel = (): void => {
+      cancelled = true;
+      server.close();
+      server.closeAllConnections();
+    };
+    if (callbacks.signal?.aborted) onCancel();
+    else callbacks.signal?.addEventListener("abort", onCancel, { once: true });
+
     server.on("close", () => {
       clearTimeout(timeout);
+      callbacks.signal?.removeEventListener("abort", onCancel);
       if (receivedCode) {
         resolve(receivedCode);
+      } else if (cancelled) {
+        reject(new LoginCancelledError());
       } else {
         reject(new Error("Server closed without receiving code."));
       }
@@ -333,8 +357,12 @@ async function setupCodeAssistProject(
       }`,
     );
     callbacks.onOpenUrl(validation.validationUrl);
-    const answer = await callbacks.onPromptCode(
-      "Complete validation in the browser, then press Enter to retry (or type cancel):",
+    const answer = await raceCancel(
+      callbacks.onPromptCode(
+        "Complete validation in the browser, then press Enter to retry (or type cancel):",
+        callbacks.signal,
+      ),
+      callbacks.signal,
     );
     if (answer.trim().toLowerCase() === "cancel") {
       throw new Error("Gemini Code Assist account validation was cancelled.");
@@ -368,7 +396,7 @@ async function setupCodeAssistProject(
   );
 
   while (!operation.done && operation.name) {
-    await new Promise((resolve) => setTimeout(resolve, 5_000));
+    await cancellableSleep(5_000, callbacks.signal);
     operation = await codeAssistGet<LongRunningOperationResponse>(accessToken, operation.name);
   }
 
