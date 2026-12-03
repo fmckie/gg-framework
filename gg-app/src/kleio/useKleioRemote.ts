@@ -4,6 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
+import { rememberThisMacHost } from "./host-name";
 
 export interface ActiveRemote {
   base: string;
@@ -25,6 +26,8 @@ export interface HostRecord {
 export interface RemoteStatus {
   active: ActiveRemote | null;
   paired: HostRecord | null;
+  /** The `host` of the host on this Mac (absent from older builds, and off the Mac). */
+  thisMacHost?: string | null;
 }
 
 export interface Device {
@@ -128,7 +131,11 @@ export interface RecentPairing {
 }
 
 export const kleio = {
-  status: () => invoke<RemoteStatus>("kleio_remote_status"),
+  status: async () => {
+    const status = await invoke<RemoteStatus>("kleio_remote_status");
+    rememberThisMacHost(status.thisMacHost);
+    return status;
+  },
   pair: (baseUrl: string, code: string, label: string) =>
     invoke<Paired>("kleio_pair", { baseUrl, code, label }),
   /** After `pair`: "active" = switched on in place (iPhone, first pairing);

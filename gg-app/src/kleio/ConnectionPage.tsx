@@ -60,6 +60,7 @@ import {
   type LinkHealth,
 } from "./connectionDiagnosis";
 import { ConnectionPath, routeOf } from "./ConnectionPath";
+import { atStart, shortHost, THIS_MAC } from "./host-name";
 import { linkVerdict, REACH_TIMEOUT_MS, rememberedHostKind } from "./hostReach";
 import {
   getHostInfo,
@@ -128,10 +129,6 @@ interface Checks {
   /** `null` on the iPhone, which can't read its own Tailscale, and over the link. */
   net: Checked<TailscaleStatus> | null;
   online: boolean;
-}
-
-export function shortName(host: string): string {
-  return host.split(".")[0] ?? host;
 }
 
 /** "12 ms" / "1.2 s": how quick the Mac mini answered. */
@@ -215,7 +212,8 @@ export function ConnectionPage(): React.ReactElement {
     return () => window.clearInterval(id);
   }, [check, overLink]);
 
-  const hostLabel = shortName(active?.host ?? paired?.host ?? "Host");
+  const hostLabel = shortHost(active?.host ?? paired?.host ?? "Host");
+  const onThisMac = hostLabel === THIS_MAC;
   const linkInUse = overLink === true && link ? link : null;
 
   // Whether the host's notifications quote what was said: its Notifications
@@ -327,12 +325,20 @@ export function ConnectionPage(): React.ReactElement {
         <Section
           title="Host"
           lead="Kleio's brain lives here."
-          more="Chats, specialists and code all run on it, so they keep going when this device sleeps."
+          more={
+            onThisMac
+              ? `Chats, specialists and code all run on it, so they stop while this ${device} sleeps.`
+              : "Chats, specialists and code all run on it, so they keep going when this device sleeps."
+          }
         >
           <dl className="conn-facts">
             {linkInUse ? (
               <Fact label="Name">
-                <code className="conn-code">{active?.host ?? linkInUse.host ?? "—"}</code>
+                {onThisMac ? (
+                  atStart(hostLabel)
+                ) : (
+                  <code className="conn-code">{active?.host ?? linkInUse.host ?? "—"}</code>
+                )}
               </Fact>
             ) : (
               <Fact label="Address">
@@ -439,11 +445,11 @@ export function ConnectionPage(): React.ReactElement {
         <RemoveGroup>
           {paired && (
             <RemoveItem
-              what={`This ${device}'s pairing with ${hostLabel}`}
+              what={`This ${device}'s pairing with ${onThisMac ? "its own host" : hostLabel}`}
               ask="Forget host"
               confirm="Forget host"
               busyText="Forgetting…"
-              hint={forgetHint()}
+              hint={forgetHint(onThisMac)}
               onRemove={() => forgetHost(refreshRemote)}
               describeError={explainError}
             />
@@ -608,7 +614,7 @@ function TailscaleCard({
             {ts.tailnet && <Fact label="Account">{ts.tailnet}</Fact>}
             {ts.self && <Fact label="This Mac">{ts.self.name}</Fact>}
             {ts.host?.ip && (
-              <Fact label={hostLabel}>
+              <Fact label={atStart(hostLabel)}>
                 <code className="conn-code">{ts.host.ip}</code>
               </Fact>
             )}
@@ -788,7 +794,7 @@ function NotificationsCard({
         </div>
       )}
       {laptop && (
-        <p className="settings-desc">{`${hostLabel} sends them, so none come while it's asleep.`}</p>
+        <p className="settings-desc">{`${atStart(hostLabel)} sends them, so none come while it's asleep.`}</p>
       )}
       {!admin && notices.state === "ok" && (
         <p className="settings-desc">Only an admin device can change this.</p>
@@ -946,7 +952,9 @@ function LinkCard({
       badge={<LinkBadge link={link} />}
       description={
         link.active
-          ? `Your chats travel end-to-end encrypted between this ${device} and ${hostLabel}. Relays pass them on but can't read them.`
+          ? hostLabel === THIS_MAC
+            ? `Kleio's host is on this ${device}. Chats from your other devices travel to it end-to-end encrypted. Relays pass them on but can't read them.`
+            : `Your chats travel end-to-end encrypted between this ${device} and ${hostLabel}. Relays pass them on but can't read them.`
           : "Reaches your host from anywhere, end-to-end encrypted, with no Tailscale needed."
       }
     >
@@ -1001,7 +1009,7 @@ function LinkCard({
         )
       ) : !link.active ? (
         <p className="settings-desc">
-          Paired over the link with {link.host ? shortName(link.host) : "the host"}.{" "}
+          Paired over the link with {link.host ? shortHost(link.host) : "the host"}.{" "}
           {phone ? "Close Kleio and open it again to use it." : "Restart Kleio to use it."}
           {byAddress &&
             ` Your pairing over Tailscale stays until the link has reached ${hostLabel}, as the way back.`}

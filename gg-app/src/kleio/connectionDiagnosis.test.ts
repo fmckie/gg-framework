@@ -540,6 +540,68 @@ describe("diagnoseLink", () => {
     );
   });
 
+  it("says you forgot the host, not that it removed you, once Forget host was used", () => {
+    // The host has turned this device away by now: that's what was asked for.
+    const forgotten = { forgotten: true, device: "Mac" as const };
+    const d = diagnoseLink(input(gone(null, { refusal: "revoked" }), NO_ANSWER, forgotten), NOW);
+    expect(d).toMatchObject({ tone: "bad", badge: "Forgotten", headline: "You forgot mac-mini-1" });
+    expect(d.detail).toBe("Restart Kleio to finish.");
+    expect(d.fix).toEqual([]);
+    // Still connected, a moment after forgetting: the same.
+    expect(diagnoseLink(input({}, LINK_UP, forgotten), NOW).headline).toBe("You forgot mac-mini-1");
+    expect(diagnoseLink(input({}, LINK_UP, { forgotten: true }), NOW).detail).toBe(
+      "Close Kleio and open it again to finish.",
+    );
+    // Never without it: a host that removed this device still says so.
+    expect(diagnoseLink(input(gone(null, { refusal: "revoked" })), NOW).badge).toBe("Removed");
+  });
+
+  describe("a host on this same Mac", () => {
+    const here = { hostLabel: "this Mac", device: "Mac" as const };
+
+    it("is connected without naming this Mac twice, and stops while it sleeps", () => {
+      const direct = { path: "direct" as const, pathAddr: "127.0.0.1:7842", pathN0: false };
+      const d = diagnoseLink(input(direct, LINK_UP, here), NOW);
+      expect(d.headline).toBe("Connected to this Mac");
+      expect(d.detail).toBe(
+        "Kleio's host is on this Mac too, so nothing goes through a relay. Chats, specialists and code run here, so they stop while this Mac sleeps.",
+      );
+      // A host elsewhere keeps going while this Mac sleeps, as before.
+      expect(diagnoseLink(input(direct, LINK_UP, { device: "Mac" }), NOW).detail).toBe(
+        "Direct: this Mac and mac-mini-1 reach each other without a relay. Chats, specialists and code run on mac-mini-1, so they keep going when this Mac sleeps.",
+      );
+    });
+
+    it("says you forgot Kleio's host on this Mac", () => {
+      const d = diagnoseLink(
+        input(gone(null, { refusal: "revoked" }), NO_ANSWER, { ...here, forgotten: true }),
+        NOW,
+      );
+      expect(diagnosisText(d)).toBe(
+        "You forgot Kleio's host on this Mac. Restart Kleio to finish.",
+      );
+    });
+
+    it("turned away by its own host, says so without this Mac removing this Mac", () => {
+      const revoked = diagnoseLink(input(gone(null, { refusal: "revoked" }), NO_ANSWER, here), NOW);
+      expect(diagnosisText(revoked)).toBe(
+        "Kleio's host removed this Mac. This Mac was revoked on its own host, so the host turns it away. Pair it again to use Kleio here.",
+      );
+      const stranger = diagnoseLink(
+        input(gone(null, { refusal: "not-paired" }), NO_ANSWER, here),
+        NOW,
+      );
+      expect(stranger.headline).toBe("Kleio's host doesn't know this Mac");
+    });
+
+    it("opens a sentence with This Mac", () => {
+      const stopped = diagnoseLink(input(gone(null), KLEIO_DOWN, here), NOW);
+      expect(diagnosisText(stopped)).toBe(
+        "Kleio on this Mac isn't running. This Mac is online and its link answered, but Kleio itself didn't.",
+      );
+    });
+  });
+
   it("says this device is offline before blaming the relay or the host", () => {
     const d = diagnoseLink({ ...input(BLOCKED), online: false }, NOW);
     expect(diagnosisText(d)).toBe(

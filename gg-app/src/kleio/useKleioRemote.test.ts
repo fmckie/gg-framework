@@ -1,5 +1,16 @@
-import { describe, expect, it } from "vitest";
-import { explainError, isNewDevice, NEW_DEVICE_MS, type Device } from "./useKleioRemote";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { rememberThisMacHost, shortHost } from "./host-name";
+import {
+  explainError,
+  isNewDevice,
+  kleio,
+  NEW_DEVICE_MS,
+  type Device,
+  type RemoteStatus,
+} from "./useKleioRemote";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const NOW = Date.parse("2026-10-23T12:00:00Z");
 
@@ -56,5 +67,23 @@ describe("explainError", () => {
     );
     expect(explainError(new Error("connection refused"))).toBe("connection refused");
     expect(explainError("biometric denied:denied")).toBe("Touch ID was cancelled or didn't match.");
+  });
+});
+
+describe("kleio.status", () => {
+  const HERE = "kleio-0742f22131e78015";
+  afterEach(() => rememberThisMacHost(null));
+
+  it("keeps which host is on this Mac, so every label calls it this Mac", async () => {
+    const said: RemoteStatus = { active: null, paired: null, thisMacHost: HERE };
+    vi.mocked(invoke).mockResolvedValue(said);
+    expect(shortHost(HERE)).toBe(HERE);
+    expect(await kleio.status()).toBe(said);
+    expect(invoke).toHaveBeenCalledWith("kleio_remote_status");
+    expect(shortHost(HERE)).toBe("this Mac");
+    // An older build, Windows and the iPhone say none.
+    vi.mocked(invoke).mockResolvedValue({ active: null, paired: null });
+    await kleio.status();
+    expect(shortHost(HERE)).toBe(HERE);
   });
 });

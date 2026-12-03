@@ -90,6 +90,19 @@ describe("AlwaysOnCard", () => {
     ).toBeTruthy();
     expect(within(card).queryByRole("listitem")).toBeNull();
   });
+
+  it("opens its line with This Mac when the host is this Mac", () => {
+    render(<AlwaysOnCard kind={host("darwin", ["sleeps_on_ac"])} name="this Mac" />);
+    const card = screen.getByRole("region", { name: "Always on" });
+    expect(
+      within(card).getByText(
+        "This Mac may fall asleep. To keep it on, do this on this Mac itself:",
+      ),
+    ).toBeTruthy();
+    cleanup();
+    render(<AlwaysOnCard kind={host("darwin", [], "yes")} name="this Mac" />);
+    expect(screen.getByText("Yes. This Mac stays on, so Kleio can answer any time.")).toBeTruthy();
+  });
 });
 
 describe("AlwaysOnSection", () => {

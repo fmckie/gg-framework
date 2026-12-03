@@ -169,6 +169,8 @@ export function linkVerdict(link: LinkStatus, health: LinkHealth): Diagnosis {
     hostLabel: host ? shortHost(host) : "your host",
     device: isPhone() ? "iPhone" : "Mac",
     online: navigator.onLine,
+    // No pairing saved, yet this launch still goes over the link: Forget host, just now.
+    forgotten: link.active && !link.paired,
   });
 }
 

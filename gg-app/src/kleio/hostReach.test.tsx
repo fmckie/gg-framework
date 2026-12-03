@@ -230,6 +230,15 @@ describe("HostReachProvider over Kleio's link", () => {
     expect(hostHealth).toHaveBeenCalledTimes(before + 1);
   });
 
+  it("after Forget host, says you forgot it, not that the host removed this Mac", async () => {
+    // No pairing saved, this launch still on the link, and the host turning it away.
+    onTheLink({ paired: false, refusal: "revoked", refused: "revoked" });
+    renderPill();
+    vi.mocked(hostHealth).mockRejectedValue(new KleioApiError(0, "no reply"));
+    await wait(REACH_INTERVAL_MS);
+    expect(words()).toBe("You forgot mac-mini-1. Restart Kleio to finish.");
+  });
+
   it("says Reconnecting while the link redials after one miss, and disconnected after the second", async () => {
     onTheLink({ dialling: true });
     renderPill();

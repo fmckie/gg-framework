@@ -19,6 +19,7 @@ import {
 } from "@phosphor-icons/react";
 import { relayHost, type Checked, type Diagnosis, type HealthCheck } from "./connectionDiagnosis";
 import { FixStepText } from "./FixSteps";
+import { atStart, THIS_MAC } from "./host-name";
 import type { LinkStatus } from "./kleioLink";
 import type { TailscaleStatus } from "./useKleioRemote";
 
@@ -211,8 +212,15 @@ export function ConnectionPath({
         <PathLeg kind={second} fix={second === "up" || second === "unknown" ? null : fix} />
         <PathNode
           icon={<HardDrivesIcon size={26} weight="light" aria-hidden="true" />}
-          name={hostLabel}
-          detail={replyTime ? `Replies in ${replyTime}` : "Kleio host"}
+          name={atStart(hostLabel)}
+          detail={
+            // Both ends are this Mac: the detail says which one this is.
+            hostLabel === THIS_MAC
+              ? `Kleio's host${replyTime ? ` \u00b7 ${replyTime}` : ""}`
+              : replyTime
+                ? `Replies in ${replyTime}`
+                : "Kleio host"
+          }
           mark={
             unknown ? "is-unknown" : failAt === "host" ? failed : failAt ? "is-unknown" : "is-up"
           }
