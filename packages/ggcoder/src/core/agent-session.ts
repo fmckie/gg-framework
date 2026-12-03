@@ -779,6 +779,8 @@ export class AgentSession {
    *  transport-specific windows (e.g. OpenAI Codex OAuth's smaller window)
    *  without re-resolving credentials on every poll. */
   private lastAccountId?: string;
+  /** The provider answered a turn in the current run. */
+  private providerRepliedThisRun = false;
   private baseUrl?: string;
   private maxTokens: number;
   private thinkingLevel?: ThinkingLevel;
@@ -1730,6 +1732,7 @@ export class AgentSession {
         break;
       }
       case "turn_end":
+        this.providerRepliedThisRun = true;
         this.loopMonitor.recordTurn(event.turn);
         this.refreshHookArming();
         for (let index = this.messages.length - 1; index >= 0; index--) {
@@ -2691,6 +2694,7 @@ export class AgentSession {
       return true;
     };
 
+    this.providerRepliedThisRun = false;
     try {
       await runAgentLoop(creds.accessToken, creds.accountId, creds.projectId);
     } catch (err) {
@@ -2800,6 +2804,15 @@ export class AgentSession {
     }
 
     this.messages = loopMessages;
+
+    // A key saved without a check has now served a reply: it is good.
+    if (this.providerRepliedThisRun) {
+      const usedKey = await this.authStorage.pickStorageKey(this.currentAuthStorageKeys());
+      if (usedKey && (await this.authStorage.confirmKeyWorks(usedKey))) {
+        log("INFO", "auth", `${usedKey} key served its first reply — marked as checked`);
+        this.eventBus.emit("key_confirmed", { provider: this.provider });
+      }
+    }
 
     // Backstop. Step-boundary flushes (checkpoint / turn_end) normally leave
     // nothing here, but this still catches messages appended after the last
