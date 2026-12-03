@@ -5,6 +5,10 @@
 <h1 align="center">Kleio</h1>
 
 <p align="center">
+  <img src="docs/screenshots/kleio-home.png" alt="Kleio for Mac's Home screen, connected to a host: Chat, Code, Motion, Goals, Specialists and Voice agent">
+</p>
+
+<p align="center">
   <strong>Talk to your work: chat, code and specialists in one app.</strong>
 </p>
 
