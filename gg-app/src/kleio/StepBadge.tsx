@@ -13,7 +13,8 @@ export type StepMark =
   | "checking"
   | "unknown"
   | "working"
-  | "unavailable";
+  | "unavailable"
+  | "failed";
 
 const MARKS: Record<StepMark, { text: string; color?: string }> = {
   done: { text: "Done", color: theme.success },
@@ -31,6 +32,8 @@ const MARKS: Record<StepMark, { text: string; color?: string }> = {
   working: { text: "In progress" },
   // The host can't do this step at all (no speech engine for its chip).
   unavailable: { text: "Not available" },
+  // The step was tried and didn't finish (setting up this Mac).
+  failed: { text: "Failed", color: theme.error },
 };
 
 export function StepBadge({ mark }: { mark: StepMark }): React.ReactElement {

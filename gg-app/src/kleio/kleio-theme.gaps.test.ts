@@ -66,4 +66,11 @@ describe("the desktop's small gaps", () => {
       "Bold",
     ]);
   });
+
+  // An error's words under the steps widen the card: the list mustn't follow it.
+  it("gives setup's steps one width, whatever sits under them", () => {
+    const rule = /\.kleio-where-steps \{[^}]*\}/.exec(themeCss)?.[0] ?? "";
+    expect(rule).toContain("\n  width: 360px;\n  max-width: calc(100vw - 48px);\n");
+    expect(themeCss).not.toContain("width: min(360px, 100%)");
+  });
 });

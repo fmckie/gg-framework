@@ -5872,7 +5872,10 @@ html:root .app.app-session .chat-head-session {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: min(360px, 100%);
+  /* Its own width, not the card's: the card grows when an error's words sit
+     under it. Narrower only than the window, less the gate's 24px each side. */
+  width: 360px;
+  max-width: calc(100vw - 48px);
   margin: 0;
   padding: 0;
   list-style: none;

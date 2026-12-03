@@ -12,7 +12,9 @@
 // On a Mac that isn't paired, it asks where Kleio should live: on this Mac,
 // which the app sets up as the host (WhereKleioLives), or on a host the
 // person already has. Once a launch, after the host answers, a Mac updates
-// the host it set up if the app carries a newer one.
+// the host it set up if the app carries a newer one. Windows and Linux can't
+// be the host, so when they were never paired the pairing window opens at
+// once, with nothing to choose first.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -23,7 +25,7 @@ import type { LinkStatus } from "./kleioLink";
 import { KleioMark } from "./KleioMark";
 import { RemoteHostModal } from "./LazyRemoteHostModal";
 import { WhereKleioLives } from "./LazyWhereKleioLives";
-import { canHostHere, thisMac } from "./thisMac";
+import { canHostHere, pairsElsewhere, thisMac } from "./thisMac";
 import { useKleioRemote } from "./useKleioRemote";
 
 type Reach = "checking" | "ok" | "down";
@@ -43,14 +45,18 @@ export function KleioGate({ children }: { children: ReactNode }): React.ReactEle
   const { status, refresh } = useKleioRemote();
   const [reach, setReach] = useState<Reach>("checking");
   const [overLink, setOverLink] = useState<OverLink | null>(null);
-  const [pairing, setPairing] = useState(false);
+  // null until the person opens or closes the pairing window themselves.
+  const [pairingAsked, setPairing] = useState<boolean | null>(null);
   // Failed checks in a row, for how soon the link's next one comes.
   const misses = useRef(0);
   const inFlight = useRef(false);
   const updateAsked = useRef(false);
   const active = status?.active ?? null;
   const host = active?.host ?? null;
-  const device = isPhone() ? "iPhone" : "Mac";
+  const device = isPhone() ? "iPhone" : pairsElsewhere() ? "computer" : "Mac";
+  // Windows and Linux, never paired: pairing is the only way on, so it opens at once.
+  const neverPaired = status !== null && !active && !status.paired;
+  const pairing = pairingAsked ?? (neverPaired && pairsElsewhere());
 
   // `quiet`: keep showing what's known while it checks again.
   const probe = useCallback(
