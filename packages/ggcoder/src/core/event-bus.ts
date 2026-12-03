@@ -47,6 +47,8 @@ export interface BusEventMap {
     continued: boolean;
   };
   error: { error: Error };
+  /** A key saved unchecked just served its first reply; its mark is cleared. */
+  key_confirmed: { provider: string };
 
   // Server tool events
   server_tool_call: { id: string; name: string; input: unknown };
