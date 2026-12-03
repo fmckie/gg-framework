@@ -10,7 +10,7 @@ describe("updater endpoint", () => {
       readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"),
     );
     expect(conf.plugins.updater.endpoints).toEqual([
-      "https://github.com/fmckie/gg-framework/releases/latest/download/latest.json",
+      "https://github.com/fmckie/kleio/releases/latest/download/latest.json",
     ]);
   });
 });

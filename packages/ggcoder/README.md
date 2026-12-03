@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/@kleio/coder"><img src="https://img.shields.io/npm/v/@kleio/coder?style=for-the-badge" alt="npm version"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge" alt="MIT License"></a>
-  <a href="https://github.com/fmckie/gg-framework/tree/main/packages/ggcoder"><img src="https://img.shields.io/badge/Source-GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="Source on GitHub"></a>
+  <a href="https://github.com/fmckie/kleio/tree/main/packages/ggcoder"><img src="https://img.shields.io/badge/Source-GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="Source on GitHub"></a>
 </p>
 
 Kleio Coder ships only what the model needs to work: a tiny system prompt, one carefully chosen MCP, and a focused tool set. Switch between Anthropic, OpenAI, GLM, Moonshot, MiniMax, Xiaomi, DeepSeek, and OpenRouter mid-conversation. Run it on its own, or let [`@kleio/manager`](../gg-boss/README.md) drive a fleet of Kleio Coder workers across many projects from a single chat.
@@ -229,8 +229,8 @@ Your rules. Your conventions. The agent follows them.
 
 ## Support
 
-- [Source](https://github.com/fmckie/gg-framework/tree/main/packages/ggcoder)
-- [Issues](https://github.com/fmckie/gg-framework/issues)
+- [Source](https://github.com/fmckie/kleio/tree/main/packages/ggcoder)
+- [Issues](https://github.com/fmckie/kleio/issues)
 - [Fork lineage and upstream policy](../../UPSTREAM.md)
 
 ---

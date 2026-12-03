@@ -5,8 +5,8 @@ upstream app imported into this fork, not Kleio Desktop. The CLI shares its engi
 This local integration is uncommitted and unpublished; the upstream-branded app
 release workflow is disabled in the fork by a repository guard.
 
-**Download it:** [latest release](https://github.com/KenKaiii/gg-framework/releases/latest)
-(macOS Apple Silicon `.dmg`, Windows `.exe`). Feature tour is in the
+**Download it:** [latest release](https://github.com/fmckie/kleio/releases/latest)
+(Apple silicon Mac `.dmg`). Feature tour is in the
 [root README](../README.md).
 
 ## Develop

@@ -3,7 +3,7 @@ import type { ErrorDisplayOptions } from "@kleio/ai";
 /** User-visible identity plus frozen compatibility identifiers for the Kleio fork. */
 export const KLEIO_PRODUCT_PROFILE = {
   brandName: "Kleio",
-  bugReportUrl: "https://github.com/fmckie/gg-framework/issues",
+  bugReportUrl: "https://github.com/fmckie/kleio/issues",
   coder: {
     displayName: "Kleio Coder",
     preferredCommand: "kleio-coder",

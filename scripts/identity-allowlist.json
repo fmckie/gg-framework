@@ -1188,7 +1188,7 @@
         "flags": "gu"
       },
       "expectedOccurrences": {
-        "tracked": 11,
+        "tracked": 4,
         "packed": 0
       },
       "bucket": "compatibility",

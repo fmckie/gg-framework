@@ -245,14 +245,14 @@ describe("formatErrorForDisplay", () => {
     const display = {
       productName: "Kleio Coder",
       loginCommand: "kleio-coder login",
-      bugReportUrl: "https://github.com/fmckie/gg-framework/issues",
+      bugReportUrl: "https://github.com/fmckie/kleio/issues",
     };
     const formatted = formatError(new Error("boom"), display);
     expect(formatted).toMatchObject({
       source: "ggcoder",
       headline: "Kleio Coder hit an unexpected error.",
       guidance:
-        "This looks like a Kleio Coder bug \u2014 please report it at https://github.com/fmckie/gg-framework/issues.",
+        "This looks like a Kleio Coder bug \u2014 please report it at https://github.com/fmckie/kleio/issues.",
     });
   });
 
