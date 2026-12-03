@@ -33,6 +33,7 @@
  *    API-key method as a fallback (see AuthStorage's dual-auth resolution).
  */
 
+import { cancellableSleep, raceCancel, throwIfCancelled } from "./cancel.js";
 import { oauthRequestSignal } from "./request-timeout.js";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "./types.js";
 
@@ -299,19 +300,15 @@ async function pollDeviceToken(deviceCode: string): Promise<PollResult> {
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
 /**
  * Drive the Grok device-code flow end-to-end. Shows the verification URL + user
  * code via callbacks, opens the browser, and polls until the user authorizes or
  * the device code expires (deadline set by the server).
  */
 export async function loginXai(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials> {
-  const auth = await requestDeviceAuthorization();
+  const { signal } = callbacks;
+  throwIfCancelled(signal);
+  const auth = await raceCancel(requestDeviceAuthorization(), signal);
 
   callbacks.onStatus(
     `Visit ${auth.verificationUri || auth.verificationUriComplete} and enter code: ${auth.userCode}`,
@@ -327,8 +324,8 @@ export async function loginXai(callbacks: OAuthLoginCallbacks): Promise<OAuthCre
     // has already expired, or stall the failure message well past the point the
     // user could still have completed the flow.
     const remaining = deadline - Date.now();
-    await sleep(Math.min(interval * 1000, remaining));
-    const result = await pollDeviceToken(auth.deviceCode);
+    await cancellableSleep(Math.min(interval * 1000, remaining), signal);
+    const result = await raceCancel(pollDeviceToken(auth.deviceCode), signal);
     if (result.kind === "success") return result.creds;
     if (result.kind === "denied") {
       throw new Error("Grok authorization was denied.");

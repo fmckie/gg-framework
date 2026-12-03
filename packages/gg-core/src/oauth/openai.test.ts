@@ -1,4 +1,6 @@
+import net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LoginCancelledError } from "./cancel.js";
 import { loginOpenAI } from "./openai.js";
 import type { OAuthLoginCallbacks } from "./types.js";
 
@@ -144,5 +146,52 @@ describe("loginOpenAI on a headless host", () => {
     expect(attempt).toBe(2);
     expect(holder.prompts[1]).toContain("didn't contain an authorization code");
     expect(creds.accountId).toBe("acct-123");
+  }, 20_000);
+});
+
+/** Whether something is listening on the loopback callback port. */
+function port1455Listening(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect(1455, "127.0.0.1");
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+}
+
+describe("loginOpenAI cancel", () => {
+  it("frees port 1455 at once, so the next sign-in can start", async () => {
+    const fetchMock = mockTokenExchange();
+    const controller = new AbortController();
+    // The prompt never answers and no browser calls back: only cancel ends this.
+    const login = loginOpenAI({
+      onOpenUrl: () => {},
+      onStatus: () => {},
+      onPromptCode: () => new Promise<string>(() => {}),
+      signal: controller.signal,
+    });
+    await vi.waitFor(async () => expect(await port1455Listening()).toBe(true));
+
+    const cancelledAt = Date.now();
+    controller.abort();
+    await expect(login).rejects.toBeInstanceOf(LoginCancelledError);
+    await vi.waitFor(async () => expect(await port1455Listening()).toBe(false));
+    expect(Date.now() - cancelledAt).toBeLessThan(2_000);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // A second sign-in binds the port the first one held.
+    const again = new AbortController();
+    const second = loginOpenAI({
+      onOpenUrl: () => {},
+      onStatus: () => {},
+      onPromptCode: () => new Promise<string>(() => {}),
+      signal: again.signal,
+    });
+    await vi.waitFor(async () => expect(await port1455Listening()).toBe(true));
+    again.abort();
+    await expect(second).rejects.toBeInstanceOf(LoginCancelledError);
+    await vi.waitFor(async () => expect(await port1455Listening()).toBe(false));
   }, 20_000);
 });

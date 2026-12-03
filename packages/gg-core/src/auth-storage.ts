@@ -547,6 +547,23 @@ export class AuthStorage {
     return baseUrl;
   }
 
+  /**
+   * The key under `storageKey` just served a reply: drop its `unchecked` mark.
+   * True when a mark was cleared. Costs one stat when there is none.
+   */
+  async confirmKeyWorks(storageKey: string): Promise<boolean> {
+    await this.ensureFresh();
+    if (!this.data[storageKey]?.unchecked) return false;
+    let cleared = false;
+    await this.mutateLatest((latest) => {
+      const creds = latest[storageKey];
+      if (!creds?.unchecked) return;
+      delete creds.unchecked;
+      cleared = true;
+    });
+    return cleared;
+  }
+
   // Keeps local-endpoint keys: they're the user's own config, and a 401 there is often a busy gateway.
   async clearRejectedApiKey(storageKey: string): Promise<boolean> {
     if (storageKey.startsWith(LOCAL_AUTH_KEY_PREFIX)) return false;

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { raceCancel, throwIfCancelled } from "./cancel.js";
 import { generatePKCE } from "./pkce.js";
 import { getClaudeCliUserAgent } from "../claude-code-version.js";
 import { oauthRequestSignal } from "./request-timeout.js";
@@ -74,6 +75,8 @@ function toCredentials(data: TokenResponse): OAuthCredentials {
 }
 
 export async function loginAnthropic(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials> {
+  const { signal } = callbacks;
+  throwIfCancelled(signal);
   const { verifier, challenge } = await generatePKCE();
   const state = crypto.randomBytes(16).toString("hex");
 
@@ -91,14 +94,19 @@ export async function loginAnthropic(callbacks: OAuthLoginCallbacks): Promise<OA
   const authUrl = `${AUTHORIZE_URL}?${params}`;
   callbacks.onOpenUrl(authUrl);
 
-  const raw = await callbacks.onPromptCode("Paste the code from the browser (format: code#state):");
+  // The pasted code is this flow's only way forward, so without the race a
+  // sign-in nobody finishes would wait here for ever.
+  const raw = await raceCancel(
+    callbacks.onPromptCode("Paste the code from the browser (format: code#state):", signal),
+    signal,
+  );
 
   const parts = raw.trim().split("#");
   if (parts.length !== 2 || !parts[0] || parts[1] !== state) {
     throw new Error("Invalid code or state mismatch. Please try again.");
   }
 
-  return exchangeAnthropicCode(parts[0], parts[1], verifier);
+  return raceCancel(exchangeAnthropicCode(parts[0], parts[1], verifier), signal);
 }
 
 async function exchangeAnthropicCode(

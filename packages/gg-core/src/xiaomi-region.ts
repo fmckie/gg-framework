@@ -36,3 +36,31 @@ export async function detectXiaomiTokenPlanBaseUrl(
   const index = accepted.indexOf(true);
   return index === -1 ? undefined : XIAOMI_TOKEN_PLAN_BASE_URLS[index];
 }
+
+/**
+ * Whether any Token Plan cluster knows `apiKey`. `refused` only when all three
+ * answer 401; `unknown` when any of them gave no clear answer.
+ */
+export async function probeXiaomiTokenPlanKey(
+  apiKey: string,
+  options: { fetch?: typeof fetch; timeoutMs?: number } = {},
+): Promise<{ verdict: "accepted" | "refused" | "unknown"; baseUrl?: string }> {
+  const fetchImpl = options.fetch ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 5000;
+  const answers = await Promise.all(
+    XIAOMI_TOKEN_PLAN_BASE_URLS.map(async (baseUrl) => {
+      try {
+        const res = await fetchImpl(`${baseUrl}/models`, {
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        return res.ok ? "accepted" : res.status === 401 ? "refused" : "unknown";
+      } catch {
+        return "unknown";
+      }
+    }),
+  );
+  const index = answers.indexOf("accepted");
+  if (index !== -1) return { verdict: "accepted", baseUrl: XIAOMI_TOKEN_PLAN_BASE_URLS[index] };
+  return { verdict: answers.every((a) => a === "refused") ? "refused" : "unknown" };
+}

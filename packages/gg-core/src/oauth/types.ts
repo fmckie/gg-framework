@@ -14,6 +14,13 @@ export interface OAuthCredentials {
    *  usage/quota stop; while in the future, resolution may skip this credential
    *  in favor of a configured fallback (e.g. Kimi OAuth → Moonshot API key). */
   usageExhaustedUntil?: number;
+  /**
+   * An API key saved without the provider confirming it (no free check exists,
+   * or the check couldn't be reached). Cleared by the first reply that
+   * succeeds. Absent on every key saved before this field existed: those count
+   * as checked.
+   */
+  unchecked?: boolean;
 }
 
 export interface OAuthLoginCallbacks {
@@ -29,4 +36,10 @@ export interface OAuthLoginCallbacks {
    */
   onPromptCode: (message: string, signal?: AbortSignal) => Promise<string>;
   onStatus: (message: string) => void;
+  /**
+   * Aborts when the caller gives up on this sign-in. The login then rejects
+   * with `LoginCancelledError` at once and frees what it holds (a polling
+   * loop, a local callback port). Omitted by the CLI, which has Ctrl-C.
+   */
+  signal?: AbortSignal;
 }
