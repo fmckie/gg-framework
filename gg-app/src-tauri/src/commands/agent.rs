@@ -504,6 +504,26 @@ pub(crate) async fn agent_auth_oauth_code(
     sidecar_json(res).await
 }
 
+/// Proxy: stop this window's sign-in. Naming the provider keeps a late cancel
+/// for an older sign-in from stopping the newer one that replaced it.
+#[tauri::command]
+pub(crate) async fn agent_auth_oauth_cancel(
+    webview: WebviewWindow,
+    client: State<'_, reqwest::Client>,
+    provider: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let port = port_for(&webview).ok_or("daemon not ready")?;
+    let gg_sid = session_for(&webview).ok_or("session not ready")?;
+    let res = client
+        .post(format!("{}/auth/oauth/cancel", sidecar_base(port)))
+        .header("x-gg-session", &gg_sid)
+        .json(&serde_json::json!({ "provider": provider }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    sidecar_json(res).await
+}
+
 /// Proxy: answer an MCP server's mid-tool-call request for user input.
 ///
 /// `action` is `accept` | `decline` | `cancel`; `content` carries the filled

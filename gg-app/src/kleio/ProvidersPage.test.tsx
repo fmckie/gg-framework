@@ -25,6 +25,12 @@ vi.mock("../agent", () => ({
   },
 }));
 vi.mock("../toast", () => ({ toast: vi.fn() }));
+vi.mock("./useKleioRemote", () => ({
+  useKleioRemote: () => ({
+    status: { active: { host: "mac-mini-1.tail0000.ts.net" } },
+    refresh: async () => {},
+  }),
+}));
 vi.mock("../provider-logos", () => ({ providerLogo: () => undefined }));
 
 const CLOUD: { value: string; label: string; methods: AuthMethod[] }[] = [
@@ -288,6 +294,42 @@ describe("ProvidersPage", () => {
     // Add lists exactly the ones not connected, each with how it signs in.
     expect(names(addSection())).toEqual(["Add Z.AI (GLM), with API key"]);
     expect(screen.getByText("2 connected")).toBeTruthy();
+  });
+
+  it("shows a key nobody has confirmed, without counting it as connected", async () => {
+    const list = providers({ anthropic: ["oauth"], glm: ["apikey"] }).map((p) =>
+      p.value === "glm" ? { ...p, keyState: "unchecked" as const } : p,
+    );
+    native.authStatusWithError.mockResolvedValue({ providers: list, error: null });
+    await renderPage();
+
+    const outside = connectedList() as HTMLElement;
+    expect(names(outside)).toEqual([
+      "Anthropic: connected with OAuth. Manage",
+      "Z.AI (GLM): key saved, not checked yet. Manage",
+    ]);
+    expect(within(outside).getByText("Key saved, not checked yet")).toBeTruthy();
+    // On the page, with no "connected" mark, and not in the count.
+    const tiles = within(outside).getAllByRole("button");
+    expect(tiles.map((t) => t.querySelector(".pv-dot")?.classList.contains("is-on"))).toEqual([
+      true,
+      false,
+    ]);
+    expect(screen.getByText("1 connected")).toBeTruthy();
+    // It has a key, so it isn't offered again under Add.
+    expect(names(addSection())).toEqual(["Add xAI (Grok), with OAuth or API key"]);
+  });
+
+  it("counts a provider signed in by account even while its spare key is unconfirmed", async () => {
+    const list = providers({ xai: ["oauth", "apikey"] }).map((p) =>
+      p.value === "xai" ? { ...p, keyState: "unchecked" as const } : p,
+    );
+    native.authStatusWithError.mockResolvedValue({ providers: list, error: null });
+    await renderPage();
+    expect(names(connectedList() as HTMLElement)).toEqual([
+      "xAI (Grok): connected with OAuth and API key. Manage",
+    ]);
+    expect(screen.getByText("1 connected")).toBeTruthy();
   });
 
   it("lists every provider under Add when none is connected, and says nothing goes to the cloud", async () => {

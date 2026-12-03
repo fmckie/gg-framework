@@ -56,6 +56,7 @@ import {
   stepLine,
   useOverviewMoments,
 } from "./OverviewMoments";
+import { keyNotChecked } from "../provider-state";
 import { privateServers } from "./privateModels";
 import { leaveSettingsIntent } from "./settingsIntent";
 import { useKleioRemote } from "./useKleioRemote";
@@ -251,7 +252,10 @@ export function OverviewPage({
   const signedIn =
     auth instanceof Error || auth === undefined
       ? []
-      : auth.providers.filter((p) => p.connected).map((p) => p.label);
+      : auth.providers
+          .filter((p) => p.connected)
+          // Usable, so the row is met; the words don't claim more than is known.
+          .map((p) => (keyNotChecked(p) ? `${p.label} (key not checked yet)` : p.label));
   const privateNames =
     local instanceof Error || local === undefined
       ? []

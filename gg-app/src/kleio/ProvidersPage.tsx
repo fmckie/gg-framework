@@ -19,11 +19,14 @@ import {
 } from "../agent";
 import { Badge } from "../Badge";
 import { ProviderLoginModal } from "../ProviderLoginModal";
+import { connectedForSure, KEY_NOT_CHECKED, keyNotChecked } from "../provider-state";
 import { providerLogo } from "../provider-logos";
 import { SettingsHeaderStatus } from "../settings-header";
 import { theme } from "../theme";
+import { shortHost } from "./host-name";
 import { KleioMark } from "./KleioMark";
 import { privateServers, type PrivateServerState } from "./privateModels";
+import { useKleioRemote } from "./useKleioRemote";
 
 // Local-model setup and downloads are explicit actions, not startup work.
 const LocalModelsModal = lazy(() =>
@@ -79,6 +82,8 @@ export function ProvidersPage(): React.ReactElement {
   // Swapped in place (never stacked) so Escape closes exactly one dialog.
   const [hfOpen, setHfOpen] = useState(false);
   const addId = useId();
+  const host = useKleioRemote().status?.active?.host;
+  const hostLabel = host ? shortHost(host) : "your host";
   const openHfPull = useCallback((): void => {
     setActive(null);
     setLocalOpen(false);
@@ -136,7 +141,8 @@ export function ProvidersPage(): React.ReactElement {
   const privateReady = [servers.tinfoil, servers.ollama].filter((s) => s.reachable).length;
   const connected = providers.filter((p) => p.connected);
   const toAdd = providers.filter((p) => !p.connected);
-  const connectedCount = connected.length + privateReady;
+  // A key nobody has confirmed is on the page but not in the count.
+  const connectedCount = connected.filter(connectedForSure).length + privateReady;
   // Whether the cloud list was read: until it is, nothing is said about where messages go.
   const known = !loading && !(error && providers.length === 0);
 
@@ -223,35 +229,42 @@ export function ProvidersPage(): React.ReactElement {
           <ul className="pv-outside" aria-label="Connected cloud providers">
             {connected.map((p) => {
               const methods = p.connectedMethods ?? [];
+              const unsure = keyNotChecked(p);
               return (
                 <li key={p.value}>
                   <button
                     type="button"
                     className="pv-node pv-out"
-                    aria-label={`${p.label}: connected with ${methods.map((m) => METHOD_LABEL[m]).join(" and ")}. Manage`}
+                    aria-label={
+                      unsure
+                        ? `${p.label}: ${KEY_NOT_CHECKED.toLowerCase()}. Manage`
+                        : `${p.label}: connected with ${methods.map((m) => METHOD_LABEL[m]).join(" and ")}. Manage`
+                    }
                     onClick={() => setActive(p)}
                   >
                     <span className="pv-orb">
                       <Logo provider={p} />
-                      <span className="pv-dot is-on" aria-hidden="true" />
+                      <span className={`pv-dot${unsure ? "" : " is-on"}`} aria-hidden="true" />
                     </span>
                     <span className="pv-node-text">
                       <span className="pv-name">{p.label}</span>
                       <span className="pv-how">
-                        {methods.map((m, i) => (
-                          <Fragment key={m}>
-                            {i > 0 && " · "}
-                            <span
-                              title={
-                                p.activeMethod === m
-                                  ? `${METHOD_LABEL[m]} — connected, in use`
-                                  : `${METHOD_LABEL[m]} — connected, standby`
-                              }
-                            >
-                              {METHOD_LABEL[m]}
-                            </span>
-                          </Fragment>
-                        ))}
+                        {unsure && KEY_NOT_CHECKED}
+                        {!unsure &&
+                          methods.map((m, i) => (
+                            <Fragment key={m}>
+                              {i > 0 && " · "}
+                              <span
+                                title={
+                                  p.activeMethod === m
+                                    ? `${METHOD_LABEL[m]} — connected, in use`
+                                    : `${METHOD_LABEL[m]} — connected, standby`
+                                }
+                              >
+                                {METHOD_LABEL[m]}
+                              </span>
+                            </Fragment>
+                          ))}
                       </span>
                     </span>
                   </button>
@@ -313,6 +326,7 @@ export function ProvidersPage(): React.ReactElement {
           provider={active}
           onClose={() => setActive(null)}
           onChanged={() => void refresh()}
+          hostLabel={hostLabel}
           {...(active.value === "huggingface" ? { onOpenHfPull: openHfPull } : {})}
         />
       )}

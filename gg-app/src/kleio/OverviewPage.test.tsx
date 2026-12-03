@@ -449,6 +449,27 @@ describe("OverviewPage's first run", () => {
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("2");
   });
 
+  it("counts a key nobody has confirmed as a model, and says it isn't checked yet", async () => {
+    vi.mocked(authStatusWithError).mockResolvedValue({
+      providers: [
+        provider(true),
+        {
+          value: "glm",
+          label: "Z.AI (GLM)",
+          description: "",
+          methods: ["apikey"],
+          connected: true,
+          connectedMethods: ["apikey"],
+          keyState: "unchecked",
+        },
+      ],
+      error: null,
+    });
+    await renderPage();
+    // Chat can use it, so Setup's step is met; the words claim no more than that.
+    expect(status("models")).toBe("Anthropic and Z.AI (GLM) (key not checked yet)");
+    expect(mark("models")).toBe("is-ok");
+  });
   it("counts a key the host set itself as done", async () => {
     vi.mocked(authStatusWithError).mockResolvedValue({ providers: [provider(true)], error: null });
     vi.mocked(getVoiceStatus).mockResolvedValue(voice(true));
