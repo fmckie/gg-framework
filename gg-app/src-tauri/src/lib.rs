@@ -256,6 +256,10 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             kleio::host_install::kleio_host_install,
             #[cfg(target_os = "macos")]
+            kleio::host_install::kleio_host_install_cancel,
+            #[cfg(target_os = "macos")]
+            kleio::host_install::kleio_this_mac_abandon,
+            #[cfg(target_os = "macos")]
             kleio::host_install::kleio_this_mac_pair,
             #[cfg(target_os = "macos")]
             kleio::host_install::kleio_host_update,

@@ -11,7 +11,17 @@
 //!   to the host's `logs/install.log`. Then this waits up to a minute for
 //!   `/kleio/health`, records the version in `host-code/current`, and removes
 //!   every copy but that one and the one before it. It reports each step to
-//!   the webview: copying, starting, checking.
+//!   the webview: copying, starting, checking. Before any of that it looks
+//!   at what this Mac has (`plan_install`): a host this app didn't install
+//!   or a port something else holds stops it with nothing changed, and a
+//!   host it installed that already answers is left running. Its errors
+//!   carry a kind (`InstallError`), which the picker picks its buttons from.
+//! - `kleio_host_install_cancel`: Cancel. It ends the installer (which runs
+//!   in its own process group), the health wait, or the pairing.
+//! - `kleio_this_mac_abandon`: backing out. A first install leaves
+//!   `host-code/.first-setup` until this Mac pairs with its host; while
+//!   that's there, this runs the script's `uninstall`, so nothing is left
+//!   behind. A first install that fails is rolled back the same way.
 //! - `kleio_this_mac_pair`: pairs the app with that host, as admin. The app
 //!   makes its device key, and the host's own command (`pair --admin
 //!   --for-key <key> --json`, which reads the admin token itself) makes a code
@@ -24,18 +34,22 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::future::Future;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use kleio_link::iroh::SecretKey;
 use kleio_link::ticket::Ticket;
 use tauri::ipc::JavaScriptChannelId;
 use tauri::{AppHandle, Manager};
+use tokio::sync::watch;
 
 use super::store;
 
@@ -175,6 +189,24 @@ pub fn install_command(home: &Path, contents: &Path, version: &str) -> InstallCo
     }
 }
 
+/// The same script's `uninstall`, in app mode: it stops and removes the
+/// three jobs and `host-code`, keeps the host's state and logs, and leaves a
+/// host installed the other way alone.
+pub fn uninstall_command(home: &Path, contents: &Path) -> InstallCommand {
+    InstallCommand {
+        program: PathBuf::from("/bin/sh"),
+        args: vec![
+            contents.join("Resources/host/install-mini.sh").into(),
+            "uninstall".into(),
+        ],
+        env: vec![
+            ("HOME", home.into()),
+            ("PATH", INSTALL_PATH.into()),
+            ("KLEIO_HOST_MODE", "app".into()),
+        ],
+    }
+}
+
 /// Each step of the install, as it begins, for the webview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -189,6 +221,130 @@ pub enum InstallStep {
 
 type StepFn = Arc<dyn Fn(InstallStep) + Send + Sync>;
 
+/// Why setup stopped: the picker picks its buttons from this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorKind {
+    /// This Mac already runs a Kleio host this app didn't install.
+    OtherHost,
+    /// Something that isn't Kleio holds one of the host's ports.
+    PortBusy,
+    /// The host's link never reached a relay.
+    Offline,
+    /// Cancel stopped it.
+    Cancelled,
+    /// Anything else.
+    Failed,
+}
+
+/// What `kleio_host_install` and `kleio_this_mac_pair` fail with: a kind,
+/// and words a person can act on.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct InstallError {
+    pub kind: ErrorKind,
+    pub message: String,
+}
+
+impl InstallError {
+    fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<String> for InstallError {
+    fn from(message: String) -> Self {
+        Self::new(ErrorKind::Failed, message)
+    }
+}
+
+// ── Cancel ──────────────────────────────────────────────────────────────────
+
+/// What setup ends with once Cancel stopped it. The picker shows nothing.
+const CANCELLED: &str = "Setting up this Mac was cancelled.";
+
+fn cancelled() -> InstallError {
+    InstallError::new(ErrorKind::Cancelled, CANCELLED)
+}
+
+/// No run: nothing cancels it (the update after a launch, an uninstall).
+const NO_RUN: u64 = 0;
+
+/// The run Cancel last asked to stop (`kleio_host_install_cancel`).
+fn cancelled_run() -> &'static watch::Sender<u64> {
+    static ASKED: OnceLock<watch::Sender<u64>> = OnceLock::new();
+    ASKED.get_or_init(|| watch::channel(NO_RUN).0)
+}
+
+/// Whether Cancel asked one run of setup to stop. The picker numbers each
+/// run and names it to the install, the pairing and the cancel, so a cancel
+/// stops that run whichever of them reaches here first, and never a later one.
+#[derive(Clone)]
+struct Stop {
+    run: u64,
+    asked: watch::Receiver<u64>,
+}
+
+impl Stop {
+    fn of(run: u64) -> Self {
+        Self::on(run, cancelled_run())
+    }
+
+    fn on(run: u64, asked: &watch::Sender<u64>) -> Self {
+        Self {
+            run,
+            asked: asked.subscribe(),
+        }
+    }
+
+    fn never() -> Self {
+        Self::of(NO_RUN)
+    }
+
+    fn is_set(&self) -> bool {
+        self.run != NO_RUN && *self.asked.borrow() == self.run
+    }
+
+    /// Completes once Cancel asks for this run, or never.
+    async fn wait(&self) {
+        let (run, mut asked) = (self.run, self.asked.clone());
+        let stopped = run != NO_RUN && asked.wait_for(|asked| *asked == run).await.is_ok();
+        if !stopped {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// `work`'s output, or None once `stop` is asked first: `work` is dropped
+/// where it stands.
+async fn unless_stopped<T>(stop: &Stop, work: impl Future<Output = T>) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    let mut stopped = std::pin::pin!(stop.wait());
+    std::future::poll_fn(|cx| {
+        if stopped.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        work.as_mut().poll(cx).map(Some)
+    })
+    .await
+}
+
+/// How often the installer is checked for its end, and for Cancel.
+const INSTALLER_POLL: Duration = Duration::from_millis(25);
+/// How long the installer gets to end after Cancel asks, before it's killed.
+const KILL_AFTER: Duration = Duration::from_millis(300);
+
+/// Signals the installer and everything it started: they share its process
+/// group, which it leads.
+fn signal_group(group: libc::pid_t, signal: libc::c_int) {
+    // SAFETY: killpg only sends a signal; a group that's gone is an error it ignores.
+    unsafe {
+        libc::killpg(group, signal);
+    }
+}
+
 /// Calls `each` with every line of `reader`, invalid UTF-8 and all.
 fn each_line(reader: impl Read, mut each: impl FnMut(&str)) {
     let mut reader = BufReader::new(reader);
@@ -201,8 +357,14 @@ fn each_line(reader: impl Read, mut each: impl FnMut(&str)) {
 
 /// Runs the installer, appending its output to `log`. Starting begins when
 /// it says where the code is (`code: …`), which it does once the copy is done.
-/// A failure is the installer's own words on stderr.
-fn run_installer(command: &InstallCommand, log: &Path, step: &StepFn) -> Result<(), String> {
+/// A failure is the installer's own words on stderr. It runs in its own
+/// process group, so `stop` ends it and everything it started.
+fn run_installer(
+    command: &InstallCommand,
+    log: &Path,
+    step: &StepFn,
+    stop: &Stop,
+) -> Result<(), InstallError> {
     step(InstallStep::Copying);
     let log_shown = log.display().to_string();
     let file = fs::OpenOptions::new()
@@ -216,12 +378,18 @@ fn run_installer(command: &InstallCommand, log: &Path, step: &StepFn) -> Result<
             let _ = writeln!(file, "{line}");
         }
     };
-    write(&file, &format!("== install {}", super::commands::now_iso()));
+    let what = if command.args.iter().any(|arg| arg == "uninstall") {
+        "uninstall"
+    } else {
+        "install"
+    };
+    write(&file, &format!("== {what} {}", super::commands::now_iso()));
     let mut child = command
         .command()
+        .process_group(0)
         .spawn()
         .map_err(|e| format!("Kleio couldn't start its installer: {e}"))?;
-    let stdout = child.stdout.take();
+    let group = child.id() as libc::pid_t;
     let errors = child.stderr.take().map(|stderr| {
         let file = Arc::clone(&file);
         std::thread::spawn(move || {
@@ -233,41 +401,79 @@ fn run_installer(command: &InstallCommand, log: &Path, step: &StepFn) -> Result<
             lines
         })
     });
-    let mut started = false;
-    if let Some(stdout) = stdout {
-        each_line(stdout, |line| {
-            write(&file, line);
-            if !started && line.starts_with("code: ") {
-                started = true;
-                step(InstallStep::Starting);
+    let output = child.stdout.take().map(|stdout| {
+        let (file, step) = (Arc::clone(&file), Arc::clone(step));
+        std::thread::spawn(move || {
+            let mut started = false;
+            each_line(stdout, |line| {
+                write(&file, line);
+                if !started && line.starts_with("code: ") {
+                    started = true;
+                    step(InstallStep::Starting);
+                }
+            });
+        })
+    });
+    // The child is only signalled before it's reaped here, so its ID is its own.
+    let mut asked: Option<Instant> = None;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {}
+            Err(e) => break Err(e),
+        }
+        match asked {
+            None if stop.is_set() => {
+                signal_group(group, libc::SIGTERM);
+                asked = Some(Instant::now());
             }
-        });
+            Some(at) if at.elapsed() >= KILL_AFTER => signal_group(group, libc::SIGKILL),
+            _ => {}
+        }
+        std::thread::sleep(INSTALLER_POLL);
+    };
+    if asked.is_some() {
+        // Anything it started that outlived it, which would keep the pipes open.
+        signal_group(group, libc::SIGKILL);
     }
-    let status = child.wait();
+    if let Some(output) = output {
+        let _ = output.join();
+    }
     let errors = errors
         .and_then(|reader| reader.join().ok())
         .unwrap_or_default();
+    if asked.is_some() {
+        write(&file, "== cancelled");
+        return Err(cancelled());
+    }
     match status {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => {
             write(&file, &format!("== failed ({status})"));
             Err(installer_failure(&errors, &log_shown))
         }
-        Err(e) => Err(format!("Kleio's installer stopped unexpectedly: {e}")),
+        Err(e) => Err(format!("Kleio's installer stopped unexpectedly: {e}").into()),
     }
 }
 
-/// The installer's own words, or where its log is when it said nothing.
-fn installer_failure(errors: &[String], log: &str) -> String {
+/// How `install-mini.sh` begins its refusal of a host installed the other
+/// way (`refuse_other_install`).
+const SCRIPT_REFUSAL: &str = "This Mac already runs a Kleio host that wasn't installed";
+
+/// The installer's own words, or where its log is when it said nothing. Its
+/// refusal of a host set up by hand is said as the check before it says it.
+fn installer_failure(errors: &[String], log: &str) -> InstallError {
     let said: Vec<&str> = errors
         .iter()
         .map(|line| line.trim())
         .filter(|line| !line.is_empty())
         .collect();
-    if said.is_empty() {
-        format!("Kleio couldn't set up this Mac's host. What happened is in {log}.")
+    if said.iter().any(|line| line.starts_with(SCRIPT_REFUSAL)) {
+        InstallError::new(ErrorKind::OtherHost, HAND_HOST)
+    } else if said.is_empty() {
+        format!("Kleio couldn't set up this Mac's host. What happened is in {log}.").into()
     } else {
-        said.join(" ")
+        said.join(" ").into()
     }
 }
 
@@ -297,48 +503,64 @@ fn health_from(status: u16, body: &str) -> Health {
     }
 }
 
+/// Something that isn't Kleio holds `held`, some of the host's ports.
+fn port_busy(held: &[u16]) -> InstallError {
+    let names: Vec<String> = held.iter().map(u16::to_string).collect();
+    let ports = match names.as_slice() {
+        [one] => format!("port {one}"),
+        [rest @ .., last] => format!("ports {} and {last}", rest.join(", ")),
+        [] => String::new(),
+    };
+    InstallError::new(
+        ErrorKind::PortBusy,
+        format!(
+            "Another app on this Mac is using {ports}, which Kleio's host needs. \
+             Quit it, then try again."
+        ),
+    )
+}
+
 /// Why the host didn't answer in time, in words a person can act on.
 /// `busy` lists the host's ports something already holds.
-fn health_failure(last: Health, busy: &[u16], log: &str) -> String {
-    let ports = |ports: &[u16]| {
-        let names: Vec<String> = ports.iter().map(u16::to_string).collect();
-        match names.as_slice() {
-            [one] => format!("port {one}"),
-            [rest @ .., last] => format!("ports {} and {last}", rest.join(", ")),
-            [] => String::new(),
-        }
-    };
+fn health_failure(last: Health, busy: &[u16], log: &str) -> InstallError {
     match last {
-        Health::Ready => String::new(),
+        Health::Ready => String::new().into(),
         Health::EngineDown => format!(
             "Kleio's host started, but its engine didn't within a minute. \
              Its logs are in {}.",
             Path::new(log)
                 .parent()
                 .map_or(log.into(), |dir| dir.display().to_string())
-        ),
-        Health::NotKleio => format!(
-            "Another app on this Mac is using {}, which Kleio's host needs. \
-             Quit it, then try again.",
-            ports(&[HOST_PORT])
-        ),
-        Health::NoAnswer if !busy.is_empty() => format!(
-            "Another app on this Mac is using {}, which Kleio's host needs. \
-             Quit it, then try again.",
-            ports(busy)
-        ),
+        )
+        .into(),
+        Health::NotKleio => port_busy(&[HOST_PORT]),
+        Health::NoAnswer if !busy.is_empty() => port_busy(busy),
         Health::NoAnswer => {
-            format!("Kleio's host didn't start within a minute. What happened is in {log}.")
+            format!("Kleio's host didn't start within a minute. What happened is in {log}.").into()
         }
     }
 }
 
+/// Whether something holds `port` on this Mac: it can't be bound, or
+/// something takes a connection on it (a listener on every address can
+/// leave 127.0.0.1 free to bind).
+fn port_held(port: u16) -> bool {
+    let local = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpListener::bind(local).is_err()
+        || TcpStream::connect_timeout(&local, Duration::from_millis(300)).is_ok()
+}
+
 /// The host's ports something already holds.
 fn busy_ports() -> Vec<u16> {
-    PORTS
-        .into_iter()
-        .filter(|port| TcpListener::bind(("127.0.0.1", *port)).is_err())
-        .collect()
+    PORTS.into_iter().filter(|port| port_held(*port)).collect()
+}
+
+fn health_client() -> Result<reqwest::Client, InstallError> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|e| InstallError::from(format!("Kleio couldn't check its host: {e}")))
 }
 
 async fn probe_health(client: &reqwest::Client) -> Health {
@@ -353,29 +575,134 @@ async fn probe_health(client: &reqwest::Client) -> Health {
     }
 }
 
-/// Waits up to [`HEALTH_WAIT`] for the host to answer with its engine up.
-async fn wait_healthy(log: String) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .map_err(|e| format!("Kleio couldn't check its host: {e}"))?;
-    let deadline = Instant::now() + HEALTH_WAIT;
-    loop {
-        let health = probe_health(&client).await;
-        if health == Health::Ready {
-            return Ok(());
+/// Waits up to [`HEALTH_WAIT`] for the host to answer with its engine up,
+/// unless `stop` ends the wait first.
+async fn wait_healthy(log: String, stop: Stop) -> Result<(), InstallError> {
+    let client = health_client()?;
+    let waiting = async {
+        let deadline = Instant::now() + HEALTH_WAIT;
+        loop {
+            let health = probe_health(&client).await;
+            if health == Health::Ready {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                let busy = if health == Health::NoAnswer {
+                    busy_ports()
+                } else {
+                    Vec::new()
+                };
+                return Err(health_failure(health, &busy, &log));
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        if Instant::now() >= deadline {
-            let busy = if health == Health::NoAnswer {
-                busy_ports()
-            } else {
-                Vec::new()
-            };
-            return Err(health_failure(health, &busy, &log));
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    unless_stopped(&stop, waiting)
+        .await
+        .unwrap_or_else(|| Err(cancelled()))
+}
+
+// ── Before anything is copied ───────────────────────────────────────────────
+
+/// What the picker says of a host whose jobs run from outside `host-code`.
+const HAND_HOST: &str = "This Mac already runs a Kleio host that was set up by hand. \
+     Pair with it instead, or uninstall it first.";
+/// And of one that answers with none of this user's jobs behind it: another
+/// account's, or one run from a Terminal.
+const OUTSIDE_HOST: &str = "A Kleio host is already running on this Mac, outside this app. \
+     Pair with it instead, or stop it first.";
+
+/// What this Mac already has, read before anything is copied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Found {
+    /// A `com.kleio.host.*` job of this user's that runs from `host-code`:
+    /// a host this app installed.
+    own_jobs: bool,
+    /// One that runs from anywhere else: a host set up by hand.
+    other_jobs: bool,
+    /// What port 8443 answered.
+    health: Health,
+    /// The host's ports something holds.
+    busy: Vec<u16>,
+    /// The version `host-code/current` records.
+    current: Option<String>,
+}
+
+/// What `kleio_host_install` does about what it found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InstallPlan {
+    /// Run the installer. `first`: this app has no host here yet.
+    Install { first: bool },
+    /// The host this app installed answers with its engine up: nothing is
+    /// copied or restarted, so nothing running on it is cut off.
+    Running { version: String },
+    /// Stop before anything is changed.
+    Refuse(InstallError),
+}
+
+fn plan_install(found: &Found) -> InstallPlan {
+    if found.other_jobs {
+        return InstallPlan::Refuse(InstallError::new(ErrorKind::OtherHost, HAND_HOST));
     }
+    if found.own_jobs {
+        // Its own jobs hold the ports, so a busy one says nothing here: the
+        // health wait after a reinstall names a port something else took.
+        return match (found.health, &found.current) {
+            (Health::Ready, Some(version)) => InstallPlan::Running {
+                version: version.clone(),
+            },
+            _ => InstallPlan::Install { first: false },
+        };
+    }
+    match found.health {
+        Health::Ready | Health::EngineDown => {
+            InstallPlan::Refuse(InstallError::new(ErrorKind::OtherHost, OUTSIDE_HOST))
+        }
+        Health::NotKleio if found.busy.is_empty() => InstallPlan::Refuse(port_busy(&[HOST_PORT])),
+        _ if !found.busy.is_empty() => InstallPlan::Refuse(port_busy(&found.busy)),
+        _ => InstallPlan::Install {
+            first: found.current.is_none(),
+        },
+    }
+}
+
+/// This user's `com.kleio.host.*` jobs, by where they run from, told apart
+/// as `install-mini.sh` does (`refuse_other_install`): (from `host-code`,
+/// from anywhere else). A plist that can't be read counts as the second.
+fn host_jobs(home: &Path) -> (bool, bool) {
+    let inside = format!("<string>{}/", host_code_root(home).display());
+    let (mut own, mut other) = (false, false);
+    let Ok(entries) = fs::read_dir(home.join("Library/LaunchAgents")) else {
+        return (own, other);
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("com.kleio.host.") || !name.ends_with(".plist") {
+            continue;
+        }
+        let from_host_code = fs::read(entry.path())
+            .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(&inside));
+        if from_host_code {
+            own = true;
+        } else {
+            other = true;
+        }
+    }
+    (own, other)
+}
+
+/// Reads what this Mac already has. It changes nothing.
+async fn look(home: &Path) -> Result<Found, InstallError> {
+    let health = probe_health(&health_client()?).await;
+    let (own_jobs, other_jobs) = host_jobs(home);
+    Ok(Found {
+        own_jobs,
+        other_jobs,
+        health,
+        busy: busy_ports(),
+        current: read_current(&host_code_root(home)),
+    })
 }
 
 /// The code folders to remove once `current` moved from `previous`: all but
@@ -429,24 +756,31 @@ fn read_current(root: &Path) -> Option<String> {
 }
 
 /// The whole install after its checks: the installer, then the health wait.
-/// `wait` is the health wait, so tests can stand in for it.
+/// `wait` is the health wait, so tests can stand in for it. `stop` ends
+/// either, as `cancelled`.
 async fn install_with<F, W>(
     command: InstallCommand,
     log: PathBuf,
     step: StepFn,
+    stop: Stop,
     wait: W,
-) -> Result<(), String>
+) -> Result<(), InstallError>
 where
-    W: FnOnce(String) -> F,
-    F: std::future::Future<Output = Result<(), String>>,
+    W: FnOnce(String, Stop) -> F,
+    F: Future<Output = Result<(), InstallError>>,
 {
     let shown = log.display().to_string();
-    let running = Arc::clone(&step);
-    tauri::async_runtime::spawn_blocking(move || run_installer(&command, &log, &running))
-        .await
-        .map_err(|e| format!("Kleio's installer stopped unexpectedly: {e}"))??;
+    let (running, stopping) = (Arc::clone(&step), stop.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        run_installer(&command, &log, &running, &stopping)
+    })
+    .await
+    .map_err(|e| InstallError::from(format!("Kleio's installer stopped unexpectedly: {e}")))??;
+    if stop.is_set() {
+        return Err(cancelled());
+    }
     step(InstallStep::Checking);
-    wait(shown).await
+    wait(shown, stop).await
 }
 
 /// One install at a time.
@@ -492,35 +826,137 @@ fn bundled_version(contents: &Path) -> Result<String, String> {
     )
 }
 
-/// Installs `version` from `contents`, waits for it to answer, then records
-/// it as `current`.
-async fn install_version(
-    home: &Path,
-    contents: &Path,
-    version: &str,
-    step: StepFn,
-) -> Result<(), String> {
-    let log = install_log(home);
-    if let Some(dir) = log.parent() {
+// ── A first setup, and backing out of it ────────────────────────────────────
+
+/// In `host-code` from a first install until this Mac pairs with its host.
+/// While it's there nobody has used that host, so backing out removes it.
+const FIRST_SETUP: &str = ".first-setup";
+
+fn first_setup(root: &Path) -> PathBuf {
+    root.join(FIRST_SETUP)
+}
+
+fn mark_first_setup(root: &Path) -> io::Result<()> {
+    fs::create_dir_all(root)?;
+    fs::write(first_setup(root), "")
+}
+
+/// This Mac paired with its host: backing out no longer removes it.
+fn clear_first_setup(root: &Path) {
+    match fs::remove_file(first_setup(root)) {
+        Ok(()) => log::info!("kleio-this-mac: this Mac's host is in use from here"),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!("kleio-this-mac: couldn't clear the first-setup mark: {e}"),
+    }
+}
+
+/// One install as it runs: where the code and its log go, the version, and
+/// the app's installer both ways.
+#[derive(Debug, Clone)]
+struct Setup {
+    root: PathBuf,
+    log: PathBuf,
+    version: String,
+    install: InstallCommand,
+    uninstall: InstallCommand,
+}
+
+impl Setup {
+    fn at(home: &Path, contents: &Path, version: &str) -> Self {
+        Self {
+            root: host_code_root(home),
+            log: install_log(home),
+            version: version.to_string(),
+            install: install_command(home, contents, version),
+            uninstall: uninstall_command(home, contents),
+        }
+    }
+
+    fn make_log_folder(&self) -> Result<(), InstallError> {
+        let Some(dir) = self.log.parent() else {
+            return Ok(());
+        };
         fs::create_dir_all(dir).map_err(|e| {
-            format!(
+            InstallError::from(format!(
                 "Kleio couldn't make the host's folder ({}): {e}",
                 dir.display()
-            )
+            ))
+        })
+    }
+}
+
+/// Removes a host this app installed that nobody paired with: the jobs and
+/// the code go, the state and logs stay. Without the mark of a first setup
+/// it does nothing (false), so a host in use is never removed by backing out.
+fn abandon_with(setup: &Setup) -> Result<bool, InstallError> {
+    if !first_setup(&setup.root).exists() {
+        return Ok(false);
+    }
+    setup.make_log_folder()?;
+    let step: StepFn = Arc::new(|_| {});
+    run_installer(&setup.uninstall, &setup.log, &step, &Stop::never())?;
+    // The script removes host-code whole, the mark with it.
+    let _ = fs::remove_file(first_setup(&setup.root));
+    log::info!("kleio-this-mac: removed the host nobody had paired with");
+    Ok(true)
+}
+
+async fn abandon(setup: Setup) -> Result<bool, InstallError> {
+    tauri::async_runtime::spawn_blocking(move || abandon_with(&setup))
+        .await
+        .map_err(|e| InstallError::from(format!("Kleio's installer stopped unexpectedly: {e}")))?
+}
+
+/// Installs `setup`'s version, waits for it to answer, then records it as
+/// `current`. A `first` install is marked as one. If the install fails or is
+/// cancelled while that mark is there, what it installed is removed again,
+/// so the next try starts clean.
+async fn set_up<F, W>(
+    setup: &Setup,
+    first: bool,
+    step: StepFn,
+    stop: Stop,
+    wait: W,
+) -> Result<(), InstallError>
+where
+    W: FnOnce(String, Stop) -> F,
+    F: Future<Output = Result<(), InstallError>>,
+{
+    setup.make_log_folder()?;
+    if first {
+        mark_first_setup(&setup.root).map_err(|e| {
+            InstallError::from(format!(
+                "Kleio couldn't make the host's folder ({}): {e}",
+                setup.root.display()
+            ))
         })?;
     }
-    log::info!("kleio-host-install: installing {version}");
-    install_with(
-        install_command(home, contents, version),
-        log,
-        step,
-        wait_healthy,
-    )
-    .await?;
-    record_current(&host_code_root(home), version)
-        .map_err(|e| format!("Kleio's host is running, but Kleio couldn't record it: {e}"))?;
-    log::info!("kleio-host-install: {version} answered");
-    Ok(())
+    let version = &setup.version;
+    log::info!("kleio-host-install: installing {version} (first: {first})");
+    let installed = async {
+        install_with(setup.install.clone(), setup.log.clone(), step, stop, wait).await?;
+        record_current(&setup.root, version).map_err(|e| {
+            InstallError::from(format!(
+                "Kleio's host is running, but Kleio couldn't record it: {e}"
+            ))
+        })
+    }
+    .await;
+    match &installed {
+        Ok(()) => log::info!("kleio-host-install: {version} answered"),
+        Err(failure) => match abandon(setup.clone()).await {
+            Ok(true) => log::info!(
+                "kleio-host-install: rolled back the first install ({:?})",
+                failure.kind
+            ),
+            Ok(false) => {}
+            Err(e) => log::warn!(
+                "kleio-host-install: couldn't roll back the first install: {}",
+                e.message
+            ),
+        },
+    }
+    installed
 }
 
 /// What `kleio_host_install` ends with.
@@ -532,16 +968,23 @@ pub struct HostInstalled {
 }
 
 /// Installs (or reinstalls) this Mac's host from the one the app carries,
-/// and waits until it answers with its engine up. It tells `on_step` each
-/// step as it begins, if the webview gave a channel. Its errors say what
-/// went wrong in words a person can act on.
+/// and waits until it answers with its engine up. Before anything is copied
+/// it looks at what this Mac has (`plan_install`): a host this app didn't
+/// install, or a port something else holds, stops it there, and a host it
+/// installed that already answers is left running. `run` is the picker's
+/// number for this run of setup, which `kleio_host_install_cancel` stops by
+/// name: the install then ends as `cancelled`. It tells `on_step` each
+/// step as it begins, if the webview gave a channel. Its errors carry a kind
+/// (`InstallError`) and say what went wrong in words a person can act on.
 #[tauri::command]
 pub async fn kleio_host_install(
     app: AppHandle,
     webview: tauri::Webview,
     on_step: Option<JavaScriptChannelId>,
-) -> Result<HostInstalled, String> {
+    run: Option<u64>,
+) -> Result<HostInstalled, InstallError> {
     let _installing = Installing::take()?;
+    let stop = Stop::of(run.unwrap_or(NO_RUN));
     let contents = app_contents(&app)?;
     let version = bundled_version(&contents)?;
     let home = crate::home_dir();
@@ -553,8 +996,63 @@ pub async fn kleio_host_install(
             let _ = steps.send(step);
         }
     });
-    install_version(&home, &contents, &version, step).await?;
-    Ok(HostInstalled { version })
+    let found = look(&home).await?;
+    log::info!("kleio-host-install: found {found:?}");
+    if stop.is_set() {
+        return Err(cancelled());
+    }
+    match plan_install(&found) {
+        InstallPlan::Refuse(e) => Err(e),
+        InstallPlan::Running { version } => {
+            for at in [
+                InstallStep::Copying,
+                InstallStep::Starting,
+                InstallStep::Checking,
+            ] {
+                step(at);
+            }
+            Ok(HostInstalled { version })
+        }
+        InstallPlan::Install { first } => {
+            let setup = Setup::at(&home, &contents, &version);
+            set_up(&setup, first, step, stop, wait_healthy).await?;
+            Ok(HostInstalled { version })
+        }
+    }
+}
+
+/// Cancel on the picker's steps: stops run `run` of setup wherever it is.
+/// While copying or starting, the installer and everything it started end;
+/// while checking, the wait ends; while connecting, the wait for a code
+/// ends, and so does the pairing (`PairCancel`, as `kleio_link_pair_cancel`
+/// does). The install or the pairing then ends as `cancelled`.
+#[tauri::command]
+pub fn kleio_host_install_cancel(app: AppHandle, run: u64) {
+    log::info!("kleio-host-install: cancelling setup");
+    cancel_run(cancelled_run(), run);
+    app.state::<super::link::PairCancel>().cancel();
+}
+
+fn cancel_run(asked: &watch::Sender<u64>, run: u64) {
+    if run != NO_RUN {
+        asked.send_replace(run);
+    }
+}
+
+/// Backing out of setup (Cancel, or Back from a failure): removes the host
+/// a first install put on this Mac, if this Mac never paired with it, so
+/// nothing is left behind. True when it removed one. A host anyone has
+/// paired with carries no mark of a first setup, and is left as it is.
+#[tauri::command]
+pub async fn kleio_this_mac_abandon(app: AppHandle) -> Result<bool, InstallError> {
+    let _installing = Installing::take()?;
+    let home = crate::home_dir();
+    if !first_setup(&host_code_root(&home)).exists() {
+        return Ok(false);
+    }
+    let contents = app_contents(&app)?;
+    let version = bundled_version(&contents)?;
+    abandon(Setup::at(&home, &contents, &version)).await
 }
 
 // ── Pairing the app with this Mac's host ────────────────────────────────────
@@ -723,35 +1221,46 @@ fn run_pair_command(command: &InstallCommand, limit: Duration) -> Result<String,
 
 /// Asks (`ask`, the command's stdout) until the host gives a ticket, for up
 /// to `wait`, `pause` apart, while its link isn't on a relay yet: the ticket.
-/// Any other answer ends it at once.
-async fn ticket_until<A, F>(mut ask: A, wait: Duration, pause: Duration) -> Result<String, String>
+/// Any other answer ends it at once, and so does `stop`, as `cancelled`.
+async fn ticket_until<A, F>(
+    mut ask: A,
+    wait: Duration,
+    pause: Duration,
+    stop: &Stop,
+) -> Result<String, InstallError>
 where
     A: FnMut() -> F,
-    F: std::future::Future<Output = Result<String, String>>,
+    F: Future<Output = Result<String, String>>,
 {
-    let deadline = Instant::now() + wait;
-    loop {
-        let line = parse_pair_line(&ask().await?)?;
-        log::info!("kleio-this-mac: {}", pair_line_text(&line));
-        match line {
-            PairLine::Ticket(ticket) => return Ok(ticket),
-            PairLine::NoTicket(why) if why == "link_down" => {
-                if Instant::now() >= deadline {
-                    return Err(OFFLINE.to_string());
+    let asking = async {
+        let deadline = Instant::now() + wait;
+        loop {
+            let line = parse_pair_line(&ask().await?)?;
+            log::info!("kleio-this-mac: {}", pair_line_text(&line));
+            match line {
+                PairLine::Ticket(ticket) => return Ok(ticket),
+                PairLine::NoTicket(why) if why == "link_down" => {
+                    if Instant::now() >= deadline {
+                        return Err(InstallError::new(ErrorKind::Offline, OFFLINE));
+                    }
+                    tokio::time::sleep(pause).await;
                 }
-                tokio::time::sleep(pause).await;
-            }
-            PairLine::NoTicket(why) => {
-                return Err(format!(
-                    "This Mac's host can't make a pairing code ({}). Its logs are in {}.",
-                    plain_reason(&why),
-                    install_log(&crate::home_dir())
-                        .parent()
-                        .map_or_else(String::new, |dir| dir.display().to_string())
-                ))
+                PairLine::NoTicket(why) => {
+                    return Err(format!(
+                        "This Mac's host can't make a pairing code ({}). Its logs are in {}.",
+                        plain_reason(&why),
+                        install_log(&crate::home_dir())
+                            .parent()
+                            .map_or_else(String::new, |dir| dir.display().to_string())
+                    )
+                    .into())
+                }
             }
         }
-    }
+    };
+    unless_stopped(stop, asking)
+        .await
+        .unwrap_or_else(|| Err(cancelled()))
 }
 
 /// Pairs this app, as admin, with the host it installed on this Mac, with no
@@ -759,13 +1268,19 @@ where
 /// it saves and switches the pairing on, as `kleio_link_pair` does, so on a
 /// Mac the app relaunches to use it. The device is listed under the Mac's
 /// name. Pairing again (after setting up again) adds another admin device.
+/// `kleio_host_install_cancel` for `run` ends it as `cancelled`.
 #[tauri::command]
-pub async fn kleio_this_mac_pair(app: AppHandle) -> Result<store::HostRecord, String> {
+pub async fn kleio_this_mac_pair(
+    app: AppHandle,
+    run: Option<u64>,
+) -> Result<store::HostRecord, InstallError> {
+    let stop = Stop::of(run.unwrap_or(NO_RUN));
     let home = crate::home_dir();
     let root = host_code_root(&home);
     let version = read_current(&root)
         .ok_or_else(|| "Set up Kleio on this Mac first.".to_string())
-        .and_then(|version| checked_version(&version))?;
+        .and_then(|version| checked_version(&version))
+        .map_err(InstallError::from)?;
     let key = SecretKey::generate();
     let command = pair_command(&home, &root.join(&version), &key.public().to_string());
     let ask = || {
@@ -778,14 +1293,32 @@ pub async fn kleio_this_mac_pair(app: AppHandle) -> Result<store::HostRecord, St
             .map_err(|e| format!("Kleio lost its ask to this Mac's host: {e}"))?
         }
     };
-    let ticket = ticket_until(ask, PAIR_CODE_WAIT, PAIR_CODE_PAUSE).await?;
-    let ticket: Ticket = ticket.parse().map_err(|_| BAD_PAIR_LINE.to_string())?;
+    let ticket = ticket_until(ask, PAIR_CODE_WAIT, PAIR_CODE_PAUSE, &stop).await?;
+    let ticket: Ticket = ticket
+        .parse()
+        .map_err(|_| InstallError::from(BAD_PAIR_LINE.to_string()))?;
     let label = super::commands::label_or_default("");
+    // From here Cancel stops the pairing itself (`PairCancel`).
+    if stop.is_set() {
+        return Err(cancelled());
+    }
     log::info!("kleio-this-mac: pairing with this Mac's host as {label}");
-    super::link::pair_with_key(app, key, &ticket, &label, |stage| {
+    let paired = super::link::pair_with_key(app, key, &ticket, &label, |stage| {
         log::info!("kleio-this-mac: {}", stage.text());
     })
     .await
+    .map_err(pair_error)?;
+    clear_first_setup(&root);
+    Ok(paired)
+}
+
+/// The link's pairing error, with its kind: Cancel's own is `cancelled`.
+fn pair_error(message: String) -> InstallError {
+    if message == super::link::PAIRING_CANCELLED {
+        InstallError::new(ErrorKind::Cancelled, message)
+    } else {
+        message.into()
+    }
 }
 
 // ── Updating the host after an app update ───────────────────────────────────
@@ -818,13 +1351,20 @@ pub fn needs_update(current: Option<&str>, bundled: &str, keep_awake: Option<&st
     }
 }
 
+/// The name of the host on this Mac, as a pairing with it records it: its
+/// `node-id`. None when this Mac has never run one.
+pub fn this_mac_host(home: &Path) -> Option<String> {
+    let node = fs::read_to_string(host_state(home).join("node-id")).ok()?;
+    let node = node.trim();
+    (!node.is_empty()).then(|| node.to_string())
+}
+
 /// `GET /kleio/host`'s `keepAwake`, through the app's own pairing, when
 /// that's with this Mac's host (its node ID matches the host's `node-id`).
 /// None when it's with another host, or there's no answer.
 async fn this_mac_keep_awake(home: &Path) -> Option<String> {
     let remote = super::remote()?;
-    let node = fs::read_to_string(host_state(home).join("node-id")).ok()?;
-    if node.trim() != remote.host {
+    if this_mac_host(home).as_deref() != Some(remote.host.as_str()) {
         log::info!("kleio-host-update: this app is paired with another host");
         return None;
     }
@@ -869,7 +1409,10 @@ pub async fn kleio_host_update(app: AppHandle) -> Result<HostUpdate, String> {
     }
     let _installing = Installing::take()?;
     let step: StepFn = Arc::new(|step| log::info!("kleio-host-update: {step:?}"));
-    install_version(&home, &contents, &bundled, step).await?;
+    let setup = Setup::at(&home, &contents, &bundled);
+    set_up(&setup, false, step, Stop::never(), wait_healthy)
+        .await
+        .map_err(|e| e.message)?;
     Ok(HostUpdate::Update)
 }
 
@@ -970,7 +1513,7 @@ mod tests {
         let log = dir.join("install.log");
         let step: StepFn = Arc::new(|_| {});
 
-        run_installer(&command, &log, &step).unwrap();
+        run_installer(&command, &log, &step, &Stop::never()).unwrap();
 
         let text = fs::read_to_string(&log).unwrap();
         assert!(text.contains("KLEIO_HOST_MODE=app"), "{text}");
@@ -1007,10 +1550,13 @@ mod tests {
         let log = dir.join("install.log");
         let (step, steps) = recorded();
 
-        let result =
-            tauri::async_runtime::block_on(install_with(command, log.clone(), step, |_| async {
-                Ok(())
-            }));
+        let result = tauri::async_runtime::block_on(install_with(
+            command,
+            log.clone(),
+            step,
+            Stop::never(),
+            |_, _| async { Ok(()) },
+        ));
 
         assert_eq!(result, Ok(()));
         assert_eq!(
@@ -1038,7 +1584,7 @@ mod tests {
         let dir = temp_dir("fails");
         let command = fake_installer(
             &dir,
-            "echo 'This Mac already runs a Kleio host.' >&2\necho 'Nothing was changed.' >&2\nexit 1\n",
+            "echo 'The disk is full.' >&2\necho 'Nothing was changed.' >&2\nexit 1\n",
         );
         let (step, steps) = recorded();
         let waited = Arc::new(AtomicBool::new(false));
@@ -1048,7 +1594,8 @@ mod tests {
             command,
             dir.join("install.log"),
             step,
-            move |_| async move {
+            Stop::never(),
+            move |_, _| async move {
                 waited_too.store(true, Ordering::SeqCst);
                 Ok(())
             },
@@ -1056,7 +1603,10 @@ mod tests {
 
         assert_eq!(
             result,
-            Err("This Mac already runs a Kleio host. Nothing was changed.".to_string())
+            Err(InstallError::new(
+                ErrorKind::Failed,
+                "The disk is full. Nothing was changed."
+            ))
         );
         assert_eq!(*steps.lock().unwrap(), [InstallStep::Copying]);
         assert!(!waited.load(Ordering::SeqCst));
@@ -1067,8 +1617,243 @@ mod tests {
     fn an_installer_that_says_nothing_points_at_its_log() {
         assert_eq!(
             installer_failure(&[String::new()], "/l/install.log"),
-            "Kleio couldn't set up this Mac's host. What happened is in /l/install.log."
+            InstallError::new(
+                ErrorKind::Failed,
+                "Kleio couldn't set up this Mac's host. What happened is in /l/install.log."
+            )
         );
+    }
+
+    #[test]
+    fn the_scripts_own_refusal_is_said_in_plain_words() {
+        // install-mini.sh's refuse_other_install, word for word.
+        let said = [
+            "This Mac already runs a Kleio host that wasn't installed by the Kleio app",
+            "(/Users/finn/Library/LaunchAgents/com.kleio.host.serve.plist runs from outside /Users/finn/Library/Application Support/Kleio/host-code).",
+            "Nothing was changed. To use this Mac's host from the app, uninstall that one first.",
+        ]
+        .map(String::from);
+        let error = installer_failure(&said, "/l/install.log");
+        assert_eq!(error, InstallError::new(ErrorKind::OtherHost, HAND_HOST));
+        assert!(!error.message.contains('/'), "{}", error.message);
+        let script = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/kleio-host/scripts/install-mini.sh"
+        ));
+        assert!(script.contains(SCRIPT_REFUSAL));
+    }
+
+    fn found(own_jobs: bool, health: Health) -> Found {
+        Found {
+            own_jobs,
+            other_jobs: false,
+            health,
+            busy: Vec::new(),
+            current: None,
+        }
+    }
+
+    fn refusal(found: &Found) -> InstallError {
+        match plan_install(found) {
+            InstallPlan::Refuse(error) => error,
+            plan => panic!("not refused: {plan:?}"),
+        }
+    }
+
+    #[test]
+    fn a_mac_with_nothing_on_it_gets_a_first_install() {
+        assert_eq!(
+            plan_install(&found(false, Health::NoAnswer)),
+            InstallPlan::Install { first: true }
+        );
+        // Code this app recorded, with its jobs gone: not a first install.
+        let recorded = Found {
+            current: Some("2.3.0+a".into()),
+            ..found(false, Health::NoAnswer)
+        };
+        assert_eq!(
+            plan_install(&recorded),
+            InstallPlan::Install { first: false }
+        );
+    }
+
+    #[test]
+    fn a_host_set_up_by_hand_is_left_alone() {
+        for health in [Health::NoAnswer, Health::EngineDown, Health::Ready] {
+            // Even beside jobs of this app's own, and whatever answers.
+            for own_jobs in [false, true] {
+                let hand = Found {
+                    other_jobs: true,
+                    busy: vec![8443],
+                    current: Some("2.3.0+a".into()),
+                    ..found(own_jobs, health)
+                };
+                assert_eq!(
+                    refusal(&hand),
+                    InstallError::new(
+                        ErrorKind::OtherHost,
+                        "This Mac already runs a Kleio host that was set up by hand. Pair with it instead, or uninstall it first."
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn kleio_answering_with_none_of_this_users_jobs_is_another_host() {
+        for health in [Health::Ready, Health::EngineDown] {
+            let outside = Found {
+                busy: vec![8443, 8444, 8445],
+                ..found(false, health)
+            };
+            assert_eq!(
+                refusal(&outside),
+                InstallError::new(
+                    ErrorKind::OtherHost,
+                    "A Kleio host is already running on this Mac, outside this app. Pair with it instead, or stop it first."
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_port_something_else_holds_is_named_before_anything_is_installed() {
+        let held = |health, busy: &[u16]| {
+            refusal(&Found {
+                busy: busy.to_vec(),
+                ..found(false, health)
+            })
+        };
+        let busy = |ports: &str| {
+            InstallError::new(
+                ErrorKind::PortBusy,
+                format!("Another app on this Mac is using {ports}, which Kleio's host needs. Quit it, then try again."),
+            )
+        };
+        assert_eq!(held(Health::NotKleio, &[8443]), busy("port 8443"));
+        assert_eq!(held(Health::NotKleio, &[]), busy("port 8443"));
+        assert_eq!(held(Health::NoAnswer, &[8443]), busy("port 8443"));
+        assert_eq!(held(Health::NoAnswer, &[8444]), busy("port 8444"));
+        assert_eq!(
+            held(Health::NoAnswer, &[8444, 8445]),
+            busy("ports 8444 and 8445")
+        );
+    }
+
+    #[test]
+    fn this_apps_host_already_answering_is_left_running() {
+        let running = Found {
+            busy: vec![8443, 8444, 8445],
+            current: Some("2.2.0+old".into()),
+            ..found(true, Health::Ready)
+        };
+        // Whatever version it is: kleio_host_update moves an older one later.
+        assert_eq!(
+            plan_install(&running),
+            InstallPlan::Running {
+                version: "2.2.0+old".into()
+            }
+        );
+    }
+
+    #[test]
+    fn this_apps_host_not_answering_or_never_recorded_is_reinstalled() {
+        for health in [Health::NoAnswer, Health::NotKleio, Health::EngineDown] {
+            let down = Found {
+                busy: vec![8443],
+                current: Some("2.3.0+a".into()),
+                ..found(true, health)
+            };
+            assert_eq!(
+                plan_install(&down),
+                InstallPlan::Install { first: false },
+                "{health:?}"
+            );
+        }
+        assert_eq!(
+            plan_install(&found(true, Health::Ready)),
+            InstallPlan::Install { first: false }
+        );
+    }
+
+    #[test]
+    fn jobs_are_told_apart_by_where_they_run_from() {
+        let home = temp_dir("jobs");
+        let agents = home.join("Library/LaunchAgents");
+        assert_eq!(host_jobs(&home), (false, false));
+        fs::create_dir_all(&agents).unwrap();
+        let plist = |name: &str, program: &str| {
+            fs::write(
+                agents.join(name),
+                format!("<plist><array><string>{program}</string></array></plist>"),
+            )
+            .unwrap();
+        };
+        // Other apps' jobs, and Kleio's older generations, aren't the host's.
+        plist("com.apple.thing.plist", "/usr/bin/thing");
+        plist("com.kleio.host-spike.plist", "/Users/finn/spike/cli.js");
+        plist(
+            "com.kleio.host.serve.plist.bak",
+            "/Users/finn/kleio-host/dist/cli.js",
+        );
+        assert_eq!(host_jobs(&home), (false, false));
+        let code = host_code_root(&home).join("2.3.0+a/dist/cli.js");
+        plist("com.kleio.host.serve.plist", &code.display().to_string());
+        assert_eq!(host_jobs(&home), (true, false));
+        plist(
+            "com.kleio.host.link.plist",
+            "/Users/finn/kleio-host/bin/kleio-link-host",
+        );
+        assert_eq!(host_jobs(&home), (true, true));
+        fs::remove_file(agents.join("com.kleio.host.serve.plist")).unwrap();
+        assert_eq!(host_jobs(&home), (false, true));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_port_is_held_while_something_listens_on_it() {
+        // On 127.0.0.1, then on every address.
+        for address in ["127.0.0.1:0", "0.0.0.0:0"] {
+            let listener = TcpListener::bind(address).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            assert!(port_held(port), "{address}");
+            drop(listener);
+            // Another test may take the freed port for a moment: look again before saying it's held.
+            let freed = (0..20).any(|_| {
+                !port_held(port) || {
+                    std::thread::sleep(Duration::from_millis(50));
+                    false
+                }
+            });
+            assert!(freed, "{address}");
+        }
+    }
+
+    #[test]
+    fn an_error_is_its_kind_and_its_words() {
+        let json = |kind| serde_json::to_value(InstallError::new(kind, "Words.")).unwrap();
+        for (kind, word) in [
+            (ErrorKind::OtherHost, "otherHost"),
+            (ErrorKind::PortBusy, "portBusy"),
+            (ErrorKind::Offline, "offline"),
+            (ErrorKind::Cancelled, "cancelled"),
+            (ErrorKind::Failed, "failed"),
+        ] {
+            assert_eq!(
+                json(kind),
+                serde_json::json!({ "kind": word, "message": "Words." })
+            );
+        }
+        // A plain message is a failure of no special kind.
+        assert_eq!(
+            InstallError::from("Words.".to_string()),
+            InstallError::new(ErrorKind::Failed, "Words.")
+        );
+        assert_eq!(
+            pair_error(super::super::link::PAIRING_CANCELLED.to_string()).kind,
+            ErrorKind::Cancelled
+        );
+        assert_eq!(pair_error("No.".to_string()).kind, ErrorKind::Failed);
     }
 
     #[test]
@@ -1111,26 +1896,345 @@ mod tests {
     #[test]
     fn a_host_that_doesnt_answer_names_the_port_in_the_way() {
         let log = "/h/logs/install.log";
+        let busy = |message: &str| InstallError::new(ErrorKind::PortBusy, message);
+        let failed = |message: &str| InstallError::new(ErrorKind::Failed, message);
         assert_eq!(
             health_failure(Health::NotKleio, &[], log),
-            "Another app on this Mac is using port 8443, which Kleio's host needs. Quit it, then try again."
+            busy("Another app on this Mac is using port 8443, which Kleio's host needs. Quit it, then try again.")
         );
         assert_eq!(
             health_failure(Health::NoAnswer, &[8444], log),
-            "Another app on this Mac is using port 8444, which Kleio's host needs. Quit it, then try again."
+            busy("Another app on this Mac is using port 8444, which Kleio's host needs. Quit it, then try again.")
         );
         assert_eq!(
             health_failure(Health::NoAnswer, &[8443, 8444, 8445], log),
-            "Another app on this Mac is using ports 8443, 8444 and 8445, which Kleio's host needs. Quit it, then try again."
+            busy("Another app on this Mac is using ports 8443, 8444 and 8445, which Kleio's host needs. Quit it, then try again.")
         );
         assert_eq!(
             health_failure(Health::NoAnswer, &[], log),
-            "Kleio's host didn't start within a minute. What happened is in /h/logs/install.log."
+            failed("Kleio's host didn't start within a minute. What happened is in /h/logs/install.log.")
         );
         assert_eq!(
             health_failure(Health::EngineDown, &[], log),
-            "Kleio's host started, but its engine didn't within a minute. Its logs are in /h/logs."
+            failed("Kleio's host started, but its engine didn't within a minute. Its logs are in /h/logs.")
         );
+    }
+
+    /// A setup in `dir` whose installer and uninstaller are these scripts.
+    /// The uninstaller leaves `dir/uninstalled` behind, as proof it ran.
+    fn fake_setup(dir: &Path, install: &str) -> Setup {
+        let script = |name: &str, body: &str| {
+            let path = dir.join(name);
+            fs::write(&path, body).unwrap();
+            InstallCommand {
+                program: PathBuf::from("/bin/sh"),
+                args: vec![path.into(), name.trim_end_matches(".sh").into()],
+                env: Vec::new(),
+            }
+        };
+        Setup {
+            root: dir.join("host-code"),
+            log: dir.join("logs/install.log"),
+            version: "2.3.0+a".into(),
+            install: script("install.sh", install),
+            uninstall: script(
+                "uninstall.sh",
+                "echo gone > \"$(dirname \"$0\")/uninstalled\"\n",
+            ),
+        }
+    }
+
+    const INSTALLS: &str = "echo 'code: /x'\n";
+
+    fn run_set_up(
+        setup: &Setup,
+        first: bool,
+        stop: Stop,
+        health: Result<(), InstallError>,
+    ) -> Result<(), InstallError> {
+        let step: StepFn = Arc::new(|_| {});
+        tauri::async_runtime::block_on(set_up(setup, first, step, stop, |_, _| async { health }))
+    }
+
+    #[test]
+    fn uninstall_is_the_same_script_in_app_mode_with_only_its_variables() {
+        assert_eq!(
+            uninstall_command(
+                Path::new("/Users/finn"),
+                Path::new("/Applications/Kleio.app/Contents")
+            ),
+            InstallCommand {
+                program: PathBuf::from("/bin/sh"),
+                args: vec![
+                    "/Applications/Kleio.app/Contents/Resources/host/install-mini.sh".into(),
+                    "uninstall".into()
+                ],
+                env: vec![
+                    ("HOME", "/Users/finn".into()),
+                    ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+                    ("KLEIO_HOST_MODE", "app".into()),
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn the_mark_is_written_by_a_first_install_kept_by_a_reinstall_and_removed_by_pairing() {
+        let dir = temp_dir("mark");
+        let setup = fake_setup(&dir, INSTALLS);
+        let mark = first_setup(&setup.root);
+        assert_eq!(mark, dir.join("host-code/.first-setup"));
+
+        assert_eq!(run_set_up(&setup, true, Stop::never(), Ok(())), Ok(()));
+        assert!(mark.is_file());
+        assert_eq!(read_current(&setup.root), Some("2.3.0+a".to_string()));
+        // Recording the version leaves the mark alone, as it does `current`.
+        fs::create_dir_all(setup.root.join("2.2.0+old")).unwrap();
+        record_current(&setup.root, "2.3.0+b").unwrap();
+        assert!(mark.is_file());
+
+        // Setting up again before pairing (quit in the middle) keeps it.
+        assert_eq!(run_set_up(&setup, false, Stop::never(), Ok(())), Ok(()));
+        assert!(mark.is_file());
+
+        clear_first_setup(&setup.root);
+        assert!(!mark.exists());
+        clear_first_setup(&setup.root);
+
+        // A reinstall of a host in use never gets one.
+        assert_eq!(run_set_up(&setup, false, Stop::never(), Ok(())), Ok(()));
+        assert!(!mark.exists());
+        assert!(!dir.join("uninstalled").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn backing_out_uninstalls_only_a_host_nobody_paired_with() {
+        let dir = temp_dir("abandon");
+        let setup = fake_setup(&dir, INSTALLS);
+        // No mark: a host in use, or nothing installed. Nothing runs.
+        fs::create_dir_all(&setup.root).unwrap();
+        fs::write(setup.root.join("current"), "2.3.0+a\n").unwrap();
+        assert_eq!(abandon_with(&setup), Ok(false));
+        assert!(!dir.join("uninstalled").exists());
+        assert!(!setup.log.exists());
+
+        mark_first_setup(&setup.root).unwrap();
+        assert_eq!(abandon_with(&setup), Ok(true));
+        assert!(dir.join("uninstalled").is_file());
+        assert!(!first_setup(&setup.root).exists());
+        let text = fs::read_to_string(&setup.log).unwrap();
+        assert!(text.starts_with("== uninstall "), "{text}");
+        assert!(!text.contains("== install"), "{text}");
+        // And once more does nothing.
+        fs::remove_file(dir.join("uninstalled")).unwrap();
+        assert_eq!(abandon_with(&setup), Ok(false));
+        assert!(!dir.join("uninstalled").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_uninstall_that_fails_keeps_the_mark_for_the_next_try() {
+        let dir = temp_dir("abandon-fails");
+        let mut setup = fake_setup(&dir, INSTALLS);
+        fs::write(dir.join("uninstall.sh"), "echo 'no' >&2\nexit 1\n").unwrap();
+        setup.uninstall.args.truncate(1);
+        mark_first_setup(&setup.root).unwrap();
+        assert_eq!(
+            abandon_with(&setup),
+            Err(InstallError::new(ErrorKind::Failed, "no"))
+        );
+        assert!(first_setup(&setup.root).is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_first_install_that_fails_is_rolled_back_and_a_reinstall_isnt() {
+        let no_answer = || health_failure(Health::NoAnswer, &[], "/l/install.log");
+
+        // Failing its health wait (Checking).
+        let dir = temp_dir("rollback");
+        let setup = fake_setup(&dir, INSTALLS);
+        assert_eq!(
+            run_set_up(&setup, true, Stop::never(), Err(no_answer())),
+            Err(no_answer())
+        );
+        assert!(dir.join("uninstalled").is_file());
+        assert!(!first_setup(&setup.root).exists());
+        assert_eq!(read_current(&setup.root), None);
+        fs::remove_dir_all(dir).unwrap();
+
+        // Failing in the installer (Starting).
+        let dir = temp_dir("rollback-start");
+        let setup = fake_setup(
+            &dir,
+            "echo 'code: /x'\necho 'failed to start' >&2\nexit 1\n",
+        );
+        assert_eq!(
+            run_set_up(&setup, true, Stop::never(), Ok(())),
+            Err(InstallError::new(ErrorKind::Failed, "failed to start"))
+        );
+        assert!(dir.join("uninstalled").is_file());
+        assert!(!first_setup(&setup.root).exists());
+        fs::remove_dir_all(dir).unwrap();
+
+        // Cancelled.
+        let dir = temp_dir("rollback-cancel");
+        let setup = fake_setup(&dir, "sleep 30\n");
+        let asked = Arc::new(watch::channel(NO_RUN).0);
+        cancel_after(&asked, 2, Duration::from_millis(100));
+        assert_eq!(
+            run_set_up(&setup, true, Stop::on(2, &asked), Ok(())),
+            Err(cancelled())
+        );
+        assert!(dir.join("uninstalled").is_file());
+        assert!(!first_setup(&setup.root).exists());
+        fs::remove_dir_all(dir).unwrap();
+
+        // A reinstall of a host in use: what was there stays.
+        let dir = temp_dir("no-rollback");
+        let setup = fake_setup(&dir, INSTALLS);
+        fs::create_dir_all(&setup.root).unwrap();
+        fs::write(setup.root.join("current"), "2.2.0+old\n").unwrap();
+        assert_eq!(
+            run_set_up(&setup, false, Stop::never(), Err(no_answer())),
+            Err(no_answer())
+        );
+        assert!(!dir.join("uninstalled").exists());
+        assert_eq!(read_current(&setup.root), Some("2.2.0+old".to_string()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Whether process `pid` is still there.
+    fn alive(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 sends nothing; it only asks whether the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// Cancels `run` on `asked` after `after`, from another thread.
+    fn cancel_after(asked: &Arc<watch::Sender<u64>>, run: u64, after: Duration) {
+        let asked = Arc::clone(asked);
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            cancel_run(&asked, run);
+        });
+    }
+
+    #[test]
+    fn cancel_ends_the_installer_and_what_it_started_within_a_second() {
+        let dir = temp_dir("cancel");
+        // The installer starts a child and waits on it, as install-mini.sh
+        // waits on cp, launchctl and the host's init.
+        let command = fake_installer(
+            &dir,
+            "sleep 30 &\necho $! > \"$0.child\"\necho $$ > \"$0.pid\"\nwait\necho 'kleio-host installed.'\n",
+        );
+        let pid_file = |name: &str| dir.join(format!("install.sh.{name}"));
+        let log = dir.join("install.log");
+        let (step, steps) = recorded();
+        let asked = Arc::new(watch::channel(NO_RUN).0);
+        let stop = Stop::on(7, &asked);
+        cancel_after(&asked, 7, Duration::from_millis(300));
+
+        let began = Instant::now();
+        let result = run_installer(&command, &log, &step, &stop);
+        let took = began.elapsed();
+
+        assert_eq!(result, Err(cancelled()));
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+        assert!(took < Duration::from_millis(1300), "{took:?}");
+        let pid = |name: &str| -> libc::pid_t {
+            fs::read_to_string(pid_file(name))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        };
+        assert!(!alive(pid("pid")), "the installer is still running");
+        assert!(!alive(pid("child")), "its child is still running");
+        assert_eq!(*steps.lock().unwrap(), [InstallStep::Copying]);
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(text.ends_with("== cancelled\n"), "{text}");
+        assert!(!text.contains("kleio-host installed."), "{text}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_cancel_for_another_run_or_before_this_one_changes_nothing() {
+        let asked = watch::channel(NO_RUN).0;
+        // An earlier run's cancel, still the last one asked.
+        cancel_run(&asked, 3);
+        let stop = Stop::on(4, &asked);
+        assert!(!stop.is_set());
+        // No run is never cancelled, even by name.
+        cancel_run(&asked, NO_RUN);
+        assert!(!Stop::on(NO_RUN, &asked).is_set());
+        assert_eq!(*asked.borrow(), 3);
+        cancel_run(&asked, 4);
+        assert!(stop.is_set());
+        // A cancel that got here before its run began still stops it.
+        assert!(Stop::on(4, &asked).is_set());
+    }
+
+    #[test]
+    fn cancel_ends_the_wait_for_the_host_and_never_starts_it_after_the_installer() {
+        let asked = Arc::new(watch::channel(NO_RUN).0);
+        // While checking: a wait that would never end.
+        let stop = Stop::on(1, &asked);
+        cancel_after(&asked, 1, Duration::from_millis(50));
+        let began = Instant::now();
+        let waited =
+            tauri::async_runtime::block_on(unless_stopped(&stop, std::future::pending::<()>()));
+        assert_eq!(waited, None);
+        assert!(began.elapsed() < Duration::from_secs(1));
+        // Work that finishes first is kept.
+        let done =
+            tauri::async_runtime::block_on(unless_stopped(&Stop::on(2, &asked), async { 5 }));
+        assert_eq!(done, Some(5));
+
+        // Cancelled as the installer ends: no health wait.
+        let dir = temp_dir("cancel-late");
+        let command = fake_installer(&dir, "echo 'code: /x'\n");
+        let stop = Stop::on(9, &asked);
+        let (step, steps) = recorded();
+        let late = Arc::clone(&asked);
+        let step_then_cancel: StepFn = Arc::new(move |at| {
+            step(at);
+            if at == InstallStep::Starting {
+                cancel_run(&late, 9);
+            }
+        });
+        let result = tauri::async_runtime::block_on(install_with(
+            command,
+            dir.join("install.log"),
+            step_then_cancel,
+            stop,
+            |_, _| async { panic!("the health wait began") },
+        ));
+        assert_eq!(result, Err(cancelled()));
+        assert!(!steps.lock().unwrap().contains(&InstallStep::Checking));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cancel_ends_the_wait_for_a_code() {
+        let asked = Arc::new(watch::channel(NO_RUN).0);
+        let stop = Stop::on(5, &asked);
+        cancel_after(&asked, 5, Duration::from_millis(50));
+        let began = Instant::now();
+        // The link never reaches a relay, and each ask takes a while.
+        let ask = || async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Ok("{\"ticketError\":\"link_down\"}".to_string())
+        };
+        let ticket = tauri::async_runtime::block_on(ticket_until(
+            ask,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            &stop,
+        ));
+        assert_eq!(ticket, Err(cancelled()));
+        assert!(began.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
@@ -1327,6 +2431,7 @@ mod tests {
             ask,
             Duration::from_secs(10),
             Duration::from_millis(1),
+            &Stop::never(),
         ));
         assert_eq!(ticket, Ok(TICKET.to_string()));
         assert_eq!(*asked.lock().unwrap(), 3);
@@ -1339,8 +2444,9 @@ mod tests {
             ask,
             Duration::from_millis(20),
             Duration::from_millis(5),
+            &Stop::never(),
         ));
-        assert_eq!(ticket, Err(OFFLINE.to_string()));
+        assert_eq!(ticket, Err(InstallError::new(ErrorKind::Offline, OFFLINE)));
     }
 
     #[test]
@@ -1355,19 +2461,26 @@ mod tests {
             ask,
             Duration::from_secs(10),
             Duration::from_millis(1),
+            &Stop::never(),
         ));
-        assert!(ticket
-            .unwrap_err()
+        let error = ticket.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Failed);
+        assert!(error
+            .message
             .starts_with("This Mac's host can't make a pairing code (config)."));
         assert_eq!(*asked.lock().unwrap(), 1);
         let failed = tauri::async_runtime::block_on(ticket_until(
             || async { Err("Kleio couldn't get a pairing code from this Mac's host.".to_string()) },
             Duration::from_secs(10),
             Duration::from_millis(1),
+            &Stop::never(),
         ));
         assert_eq!(
             failed,
-            Err("Kleio couldn't get a pairing code from this Mac's host.".to_string())
+            Err(InstallError::new(
+                ErrorKind::Failed,
+                "Kleio couldn't get a pairing code from this Mac's host."
+            ))
         );
     }
 
@@ -1405,6 +2518,25 @@ mod tests {
             serde_json::to_string(&HostUpdate::NotInstalled).unwrap(),
             "\"notInstalled\""
         );
+    }
+
+    #[test]
+    fn this_macs_host_is_named_by_its_node_id() {
+        let home = temp_dir("this-mac-host");
+        assert_eq!(this_mac_host(&home), None);
+        fs::create_dir_all(host_state(&home)).unwrap();
+        fs::write(host_state(&home).join("node-id"), " \n").unwrap();
+        assert_eq!(this_mac_host(&home), None);
+        fs::write(
+            host_state(&home).join("node-id"),
+            "kleio-0742f22131e78015\n",
+        )
+        .unwrap();
+        assert_eq!(
+            this_mac_host(&home),
+            Some("kleio-0742f22131e78015".to_string())
+        );
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

@@ -772,7 +772,12 @@ impl LinkRuntime {
             active: super::remote().is_some_and(|r| r.link().is_some()),
             running: running.is_some(),
             error: self.failure().clone(),
-            host: record.map(|record| record.host.clone()),
+            // Forgotten in this launch: still the host this launch reaches.
+            host: record.map(|record| record.host.clone()).or_else(|| {
+                super::remote()
+                    .filter(|r| r.link().is_some())
+                    .map(|r| r.host.clone())
+            }),
             host_key: record.map(|record| record.host_key.clone()),
             relay,
             relay_n0,
@@ -1201,7 +1206,7 @@ impl PairCancel {
         }
     }
 
-    fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         self.0
             .send_modify(|cancels| *cancels = cancels.wrapping_add(1));
     }
