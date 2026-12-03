@@ -1335,7 +1335,7 @@ function OwnNetworkForm({
 
 /** "Run your own relay" in kleio-link's README. */
 const OWN_RELAY_DOCS =
-  "https://github.com/fmckie/gg-framework/blob/main/packages/kleio-link/README.md#run-your-own-relay";
+  "https://github.com/fmckie/kleio/blob/main/packages/kleio-link/README.md#run-your-own-relay";
 
 /** A relay in the list, in words: n0's, or its host name. */
 export function relayName(entry: string): string {

@@ -10,7 +10,7 @@ tag by hand.
 ```
 git fetch origin
 git switch --detach origin/main      # clean tree, nothing uncommitted
-gh release list -R fmckie/gg-framework --limit 3   # the last desktop release: kleio-v<version>
+gh release list -R fmckie/kleio --limit 3   # the last desktop release: kleio-v<version>
 ```
 
 ## 1. Changesets (the npm packages)

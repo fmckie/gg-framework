@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/@kleio/manager"><img src="https://img.shields.io/npm/v/@kleio/manager?style=for-the-badge" alt="npm version"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge" alt="MIT License"></a>
-  <a href="https://github.com/fmckie/gg-framework/tree/main/packages/gg-boss"><img src="https://img.shields.io/badge/Source-GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="Source on GitHub"></a>
+  <a href="https://github.com/fmckie/kleio/tree/main/packages/gg-boss"><img src="https://img.shields.io/badge/Source-GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="Source on GitHub"></a>
 </p>
 
 You talk to Kleio Manager. It drives one worker per project in parallel. Dispatch work, watch workers finish, keep a backlog, and swap models on the fly—all from one terminal.
@@ -150,8 +150,8 @@ On every launch, Kleio Manager applies an update queued by the previous run (eff
 
 ## Support
 
-- [Source](https://github.com/fmckie/gg-framework/tree/main/packages/gg-boss)
-- [Issues](https://github.com/fmckie/gg-framework/issues)
+- [Source](https://github.com/fmckie/kleio/tree/main/packages/gg-boss)
+- [Issues](https://github.com/fmckie/kleio/issues)
 - [Fork lineage and upstream policy](../../UPSTREAM.md)
 
 ---

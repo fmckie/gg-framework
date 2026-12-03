@@ -9,7 +9,7 @@ describe("toErrorItem", () => {
       headline: "Kleio Coder hit an unexpected error.",
       message: "boom",
       guidance:
-        "This looks like a Kleio Coder bug — please report it at https://github.com/fmckie/gg-framework/issues.",
+        "This looks like a Kleio Coder bug — please report it at https://github.com/fmckie/kleio/issues.",
     });
   });
 

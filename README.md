@@ -1,111 +1,130 @@
-# Kleio Framework
+<p align="center">
+  <img src="gg-app/src-tauri/icons/kleio/icon.png" alt="Kleio app icon" width="128">
+</p>
 
-## Current release — 5.66.2-kleio.1
-
-`main` carries upstream engine **5.66.2** (`3f2bb6bc716198dc223365520374363a56bff051`)
-plus selected fixes from later upstream releases. The five fixed `@kleio/*`
-packages are versioned `<engine>-kleio.<n>`, currently **5.66.2-kleio.1**.
-Where Kleio came from, its licence boundary and a pointer to the full import record are in [UPSTREAM.md](UPSTREAM.md).
-
-This fork maintains standalone **Kleio Manager**, Editor, the Premiere panel,
-Pixel and its language SDKs/server, Voice, Coder Eyes, Matey, and experiments,
-even though upstream retired them. They remain workspace projects with their
-commands, exports, tests, and supporting assets, not archives. The separate
-Kleio Desktop Manager surface and its dependency pins are unchanged.
-
-The imported [GG App](gg-app/) uses the same shared Kleio engine. Its source and
-upstream branding are retained; it is not Kleio Desktop, and its publication
-workflow is restricted to the upstream repository. Building its source does not
-authorize signing, releasing, installation, or deployment.
+<h1 align="center">Kleio</h1>
 
 <p align="center">
-  <strong>Modular TypeScript framework for building LLM-powered apps. From raw streaming to a full coding agent.</strong>
+  <img src="docs/screenshots/kleio-home.png" alt="Kleio for Mac's Home screen, connected to a host: Chat, Code, Motion, Goals, Specialists and Voice agent">
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@kleio/coder"><img src="https://img.shields.io/npm/v/@kleio/coder?style=for-the-badge&label=Kleio%20Coder" alt="Kleio Coder npm version"></a>
-  <a href="https://www.npmjs.com/package/@kleio/manager"><img src="https://img.shields.io/npm/v/@kleio/manager?style=for-the-badge&label=Kleio%20Manager" alt="Kleio Manager npm version"></a>
+  <strong>Talk to your work: chat, code and specialists in one app.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/fmckie/kleio/releases/latest"><img src="https://img.shields.io/github/v/release/fmckie/kleio?display_name=release&style=for-the-badge&label=Download" alt="Latest Kleio release"></a>
+  <a href="https://github.com/fmckie/kleio/releases/latest"><img src="https://img.shields.io/badge/Mac-Apple%20silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="For Apple silicon Macs"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge" alt="MIT License"></a>
-  <a href="https://github.com/fmckie/gg-framework"><img src="https://img.shields.io/badge/Source-GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="Source on GitHub"></a>
+  <a href="https://www.npmjs.com/package/@kleio/coder"><img src="https://img.shields.io/npm/v/@kleio/coder?style=for-the-badge&label=Kleio%20Coder" alt="Kleio Coder on npm"></a>
 </p>
 
-Each package works on its own. Stack them together and you get a full coding agent—or a manager that drives many agents at once.
+Kleio is one place to talk to an AI, hand it coding work and keep track of what it's
+doing. It runs on a Mac you leave on, your **host**, and you use it from Kleio for Mac
+and Kleio for iPhone. Close the laptop and the work carries on; open either app later
+and Kleio tells you what finished, what failed and what needs you.
 
-| Package                                                          | What it does                                             | README                                           |
-| ---------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------ |
-| [`@kleio/ai`](https://www.npmjs.com/package/@kleio/ai)           | Unified LLM streaming API across providers               | [packages/gg-ai](packages/gg-ai/README.md)       |
-| [`@kleio/agent`](https://www.npmjs.com/package/@kleio/agent)     | Agent loop with multi-turn tool execution                | [packages/gg-agent](packages/gg-agent/README.md) |
-| [`@kleio/coder`](https://www.npmjs.com/package/@kleio/coder)     | Kleio Coder CLI with OAuth, tools, and TUI               | [packages/ggcoder](packages/ggcoder/README.md)   |
-| [`@kleio/manager`](https://www.npmjs.com/package/@kleio/manager) | Kleio Manager orchestration for many Kleio Coder workers | [packages/gg-boss](packages/gg-boss/README.md)   |
+## What you can do
+
+- **Chat** with the AI model you connect, with memories Kleio keeps about you when Brain
+  is set up.
+- **Code** in your project folders on the host. A coding session reads, writes and runs
+  commands there, and stops destructive git commands and catastrophic shell commands.
+- **Goals:** give Kleio a long-running objective. It briefs you, asks for what it needs
+  and runs its own team of workers, then shows how each stretch of work ended and what
+  was checked.
+- **Motion:** make videos with an agent, with skills for brand kits and video checks.
+- **Talk to it.** Press ⌘⇧B and ask what's happening. Kleio briefs you on what needs
+  you, shows reports and documents while you talk, and writes prompts that it sends only
+  once you say yes.
+- **Specialists:** helpers with one job each, which can run on a schedule, and group
+  chats that bring several of them together.
+- **Open files where they appear:** PDFs, Markdown, text, CSV files and pictures open in
+  a viewer inside Kleio.
+- **Dictate** instead of typing, with a speech model that runs on your host.
+
+## How it fits together
 
 ```text
-@kleio/ai (standalone)
-  └─► @kleio/agent
-        └─► @kleio/coder
-              └─► @kleio/manager (orchestrates many Kleio Coder workers)
+Kleio for Mac ──┐
+                ├── Kleio's link (end-to-end, through a relay or direct) ──▶ your host
+Kleio for iPhone┘                                                           (a Mac that stays on)
 ```
 
----
+Your conversations, coding sessions and goals live on the host. Each Mac or iPhone you
+pair connects to it over Kleio's link, and a new device waits for your Allow before it
+pairs.
+Tailscale is optional.
 
-## Choose a layer
+## Get started
 
-| You want to...                                                  | Use                                            |
-| --------------------------------------------------------------- | ---------------------------------------------- |
-| Stream LLM responses across providers with one API              | [`@kleio/ai`](packages/gg-ai/README.md)        |
-| Build an agent that calls tools and loops autonomously          | [`@kleio/agent`](packages/gg-agent/README.md)  |
-| Use a ready-made CLI coding agent                               | [`@kleio/coder`](packages/ggcoder/README.md)   |
-| Drive many coding agents across multiple projects from one chat | [`@kleio/manager`](packages/gg-boss/README.md) |
+1. **Set up your host.** It needs an Apple silicon Mac that stays on, such as a Mac mini.
+   The host is built from this repository: follow
+   [Install on the mini](packages/kleio-host/README.md#install-on-the-mini).
+2. **Install Kleio for Mac.** Download the `.dmg` from the
+   [latest release](https://github.com/fmckie/kleio/releases/latest), open it and drag
+   Kleio to Applications. It runs on Apple silicon Macs (M1 or later) and is notarized by
+   Apple.
+3. **Pair.** On the host, run `kleio-host pair`. In Kleio, choose **Pair with your host**
+   and paste the pairing text it printed. `kleio-host pair` then asks you to allow the
+   new device ([more on pairing](packages/kleio-host/README.md#pair-a-device)).
+4. **Finish setup.** **Settings → Setup** is a checklist: add your keys and download the
+   dictation model.
 
-Install only what you need:
+Kleio for Mac updates itself: a new version shows up in a banner at the bottom of the app.
+
+### Kleio for iPhone
+
+Kleio for iPhone isn't on the App Store or TestFlight. It's built from this repository
+and installed on your phone with Xcode, and needs iOS 18 or later. With the phone
+connected and unlocked, run `DEVICE=<udid> pnpm --filter gg-app ios:device`. The Xcode
+project is signed with Kleio's Apple developer team, so set your own team first. To
+pair, scan the QR code that `kleio-host pair` shows.
+
+### What runs where
+
+| Part             | Runs on                                                 |
+| ---------------- | ------------------------------------------------------- |
+| Kleio for Mac    | Apple silicon Macs. No Intel, Windows or Linux release. |
+| Kleio for iPhone | iOS 18 or later, installed from Xcode.                  |
+| The host         | Apple silicon Macs. Other systems are untested.         |
+
+## Command-line tools
+
+Kleio's engine is also published on npm, for the terminal or your own apps:
+
+| Package                                                          | What it does                                         | README                                           |
+| ---------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------ |
+| [`@kleio/ai`](https://www.npmjs.com/package/@kleio/ai)           | One streaming API across AI providers                | [packages/gg-ai](packages/gg-ai/README.md)       |
+| [`@kleio/agent`](https://www.npmjs.com/package/@kleio/agent)     | Agent loop with multi-turn tool execution            | [packages/gg-agent](packages/gg-agent/README.md) |
+| [`@kleio/coder`](https://www.npmjs.com/package/@kleio/coder)     | Kleio Coder, a coding agent for the terminal         | [packages/ggcoder](packages/ggcoder/README.md)   |
+| [`@kleio/manager`](https://www.npmjs.com/package/@kleio/manager) | Kleio Manager, which drives many Kleio Coder workers | [packages/gg-boss](packages/gg-boss/README.md)   |
 
 ```bash
-npm i @kleio/ai           # Streaming layer
-npm i @kleio/agent        # Streaming + agent loop
-npm i -g @kleio/coder     # Kleio Coder CLI
-npm i -g @kleio/manager   # Kleio Manager CLI
+npm i @kleio/ai           # streaming only
+npm i @kleio/agent        # streaming and the agent loop
+npm i -g @kleio/coder     # the kleio-coder command
+npm i -g @kleio/manager   # the kleio-manager command
 ```
 
-The preferred commands are `kleio-coder` and `kleio-manager`.
+The older `ggcoder` and `ggboss` commands still work as aliases for existing scripts.
+They run the same programs and use the same `~/.gg` state as `kleio-coder` and
+`kleio-manager`.
 
----
+## Build from source
 
-## Command compatibility
-
-The legacy `ggcoder` and `ggboss` executables remain compatibility aliases for existing scripts and installations. They run the same entry points and use the same `.gg` state as `kleio-coder` and `kleio-manager`. Use the Kleio commands in new documentation and automation.
-
-Repository directories remain [`packages/ggcoder`](packages/ggcoder) and [`packages/gg-boss`](packages/gg-boss); renaming them is a coordinated path migration.
-
----
-
-## 🧱 The framework underneath
-
-The desktop app forks **zero** agent logic. Windows, IPC and UI live in `gg-app/`; everything else is the exact same spine the CLI runs, and the engine layers are independently packaged; this local integration is not published.
-
-```
-Imported GG App (not Kleio Desktop)
-  └── @kleio/coder (CLI + app sidecar)
-        ├── @kleio/ai (standalone)
-        ├── @kleio/agent ──► @kleio/ai
-        └── @kleio/core  ──► @kleio/ai
-```
-
-| Package                                                    | What it does                                            |
-| ---------------------------------------------------------- | ------------------------------------------------------- |
-| [`@kleio/ai`](packages/gg-ai/README.md)                    | One streaming API for every provider up there           |
-| [`@kleio/agent`](packages/gg-agent/README.md)              | Agent loop with multi-turn tool execution               |
-| [`@kleio/core`](https://www.npmjs.com/package/@kleio/core) | Shared guts: model registry, OAuth, auth storage, paths |
-| [`@kleio/coder`](packages/ggcoder/README.md)               | The CLI, plus the sidecar the desktop app runs          |
-
-<details>
-<summary><strong>👨‍💻 Run it from source</strong></summary>
+You need Node.js 22, pnpm 10 and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```bash
-git clone https://github.com/fmckie/gg-framework.git
-cd gg-framework
+git clone https://github.com/fmckie/kleio.git
+cd kleio
 pnpm install
 pnpm --filter @kleio/coder build   # build the sidecar first
 cd gg-app && pnpm tauri dev
 ```
+
+A debug build can use a host on the same Mac: see
+[Develop against a local host](packages/kleio-host/README.md#develop-against-a-local-host).
 
 ```bash
 pnpm build      # build all packages (gg-ai → gg-agent + gg-core → ggcoder)
@@ -114,32 +133,26 @@ pnpm test       # vitest
 pnpm lint
 ```
 
-TypeScript 5.9 · pnpm workspaces · Tauri 2 · React 19 · Vite 7 · Ink 6 · Vitest 4 · Zod v4
+How Kleio for Mac is signed, notarized and released is in
+[gg-app/DISTRIBUTION.md](gg-app/DISTRIBUTION.md).
 
-Packaging (bundled Node runtime, single-file sidecar, code signing) is in
-[gg-app/DISTRIBUTION.md](gg-app/DISTRIBUTION.md). README art is generated by
-`node gg-app/scripts/render-readme-art.mjs`; product shots by
-`node gg-app/scripts/capture-screenshots.mjs`.
+## Engine and versions
 
-</details>
+Kleio for Mac is versioned on its own (see the
+[latest release](https://github.com/fmckie/kleio/releases/latest)). The five npm
+engine packages (`@kleio/ai`, `@kleio/agent`, `@kleio/core`, `@kleio/coder` and
+`@kleio/manager`) share one version, `<engine>-kleio.<n>`, currently
+**5.66.2-kleio.1**: upstream engine **5.66.2**
+(`3f2bb6bc716198dc223365520374363a56bff051`) plus selected later fixes.
 
----
+## Credits and licence
 
-## Support and provenance
+Kleio started as a fork of Ken Kai's
+[gg-framework](https://github.com/KenKaiii/gg-framework). Where it came from, what it
+took and its licence boundary are in [UPSTREAM.md](UPSTREAM.md).
 
-- [Source](https://github.com/fmckie/gg-framework)
-- [Issues](https://github.com/fmckie/gg-framework/issues)
-- [Fork lineage and upstream policy](UPSTREAM.md)
+Kleio is MIT licensed. [LICENSE](LICENSE) keeps the original copyright notice alongside
+Kleio's.
 
-MIT licensed. Use it, change it, ship it.
-
----
-
-<p align="center">
-  <strong>Less bloat. More coding. One Kleio framework.</strong>
-</p>
-
-<p align="center">
-  <a href="https://www.npmjs.com/package/@kleio/coder"><img src="https://img.shields.io/badge/Install-npm%20i%20--g%20%40kleio%2Fcoder-blue?style=for-the-badge" alt="Install Kleio Coder"></a>
-  <a href="https://www.npmjs.com/package/@kleio/manager"><img src="https://img.shields.io/badge/Orchestrate-npm%20i%20--g%20%40kleio%2Fmanager-7C3AED?style=for-the-badge" alt="Install Kleio Manager"></a>
-</p>
+- [Source](https://github.com/fmckie/kleio)
+- [Report a bug](https://github.com/fmckie/kleio/issues)

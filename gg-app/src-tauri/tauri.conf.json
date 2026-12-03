@@ -50,7 +50,7 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY3RkNEMzU3ODY0NzBCQzQKUldURUMwZUdWOVA4OTdGeS81Nnh6c0R2ZkZQWjcrRU5DcmtJcXF6STdLeEJrOWtmRFZVNkRvcWoK",
-      "endpoints": ["https://github.com/fmckie/gg-framework/releases/latest/download/latest.json"]
+      "endpoints": ["https://github.com/fmckie/kleio/releases/latest/download/latest.json"]
     }
   }
 }

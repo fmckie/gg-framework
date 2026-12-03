@@ -27,12 +27,12 @@ describe("KLEIO_PRODUCT_PROFILE", () => {
     expect(KLEIO_CODER_ERROR_DISPLAY).toEqual({
       productName: "Kleio Coder",
       loginCommand: "kleio-coder login",
-      bugReportUrl: "https://github.com/fmckie/gg-framework/issues",
+      bugReportUrl: "https://github.com/fmckie/kleio/issues",
     });
     expect(KLEIO_MANAGER_ERROR_DISPLAY).toEqual({
       productName: "Kleio Manager",
       loginCommand: "kleio-coder login",
-      bugReportUrl: "https://github.com/fmckie/gg-framework/issues",
+      bugReportUrl: "https://github.com/fmckie/kleio/issues",
     });
   });
 });
