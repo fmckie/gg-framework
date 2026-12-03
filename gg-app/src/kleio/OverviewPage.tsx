@@ -25,13 +25,14 @@ import {
   getLocalModels,
   listMcpServers,
   listMemories,
+  waitForReady,
   type AuthStatusResult,
 } from "../agent";
 import { localStorageOrNull, markSetupSeen } from "../app-entry-view";
 import type { SettingsTabId } from "../SettingsScreen";
 import { hostRowWords } from "./AlwaysOn";
 import { connectionState } from "./connectionState";
-import { shortHost } from "./host-name";
+import { atStart, shortHost } from "./host-name";
 import { askHostKind, rememberedHostKind, useHostReach, useHostReachWords } from "./hostReach";
 import {
   errorText,
@@ -115,6 +116,15 @@ function useAsk<T>(ask: () => Promise<T>, tick: number): Asked<T> {
   return value;
 }
 
+/**
+ * The providers, once this window's session is up: the host answers for a
+ * session only, and Overview can open before there is one (a first run does).
+ */
+async function providersOnceReady(): Promise<AuthStatusResult> {
+  await waitForReady().catch(() => {});
+  return authStatusWithError();
+}
+
 function list(names: string[]): string {
   if (names.length <= 1) return names.join("");
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
@@ -187,7 +197,7 @@ export function OverviewPage({
     };
   }, [again]);
 
-  const auth = useAsk<AuthStatusResult>(authStatusWithError, tick);
+  const auth = useAsk<AuthStatusResult>(providersOnceReady, tick);
   const local = useAsk(getLocalModels, tick);
   const voice = useAsk<VoiceStatus>(getVoiceStatus, tick);
   const setup = useAsk<SetupStatus>(getSetupStatus, tick);
@@ -431,7 +441,7 @@ export function OverviewPage({
   let headline: string;
   let sub: string | null;
   if (offline) {
-    headline = `${hostName} isn't answering.`;
+    headline = `${atStart(hostName)} isn't answering.`;
     sub = "I'll keep trying in the background. Fix shows what to check.";
   } else if (needs) {
     headline =
