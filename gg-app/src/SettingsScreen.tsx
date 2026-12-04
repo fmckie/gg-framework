@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   GearSixIcon,
   InfoIcon,
@@ -34,6 +34,8 @@ interface Props {
   onClose: () => void;
   /** The tab to open on, e.g. AI Providers when Code needs a provider. */
   initialTab?: SettingsTabId;
+  /** AI Providers opens this provider's window once, e.g. to fix a refused key. */
+  openProvider?: string;
   /** kleio: Setup's Brain card starts the Introduce-yourself chat with this. */
   onIntroduce: () => Promise<void>;
 }
@@ -49,9 +51,13 @@ const PANEL_ID = "settings-panel";
 export function SettingsScreen({
   onClose,
   initialTab = "general",
+  openProvider,
   onIntroduce,
 }: Props): React.ReactElement {
   const [tab, setTab] = useState<SettingsTabId>(initialTab);
+  // Once: coming back to the tab later must not reopen the window.
+  const [providerToOpen, setProviderToOpen] = useState<string | null>(openProvider ?? null);
+  const providerOpened = useCallback((): void => setProviderToOpen(null), []);
   const [steroids, setSteroids] = useState<SteroidsStatus | null>(null);
   // The header elements pages portal their status and buttons into
   // (settings-header.tsx).
@@ -129,6 +135,9 @@ export function SettingsScreen({
                 onIntroduce={onIntroduce}
                 steroids={steroids}
                 onSteroids={setSteroids}
+                {...(providerToOpen
+                  ? { openProvider: providerToOpen, onProviderOpened: providerOpened }
+                  : {})}
               />
             )}
             {tab === "connection" && <ConnectionPage />}

@@ -1,21 +1,28 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { theme } from "./theme";
 import { Modal } from "./Modal";
 import { ListSkeleton } from "./Skeleton";
 import {
+  getLocalModels,
   hfPull,
   hfPullCancel,
   hfPullStatus,
   hfSearch,
   isHfPullEvent,
+  scanLocalModels,
   subscribe,
   type HfPullState,
   type HfSearchResult,
+  type LocalModelsState,
   type SidecarEvent,
 } from "./agent";
+import { OllamaNotice } from "./OllamaNotice";
+import { ollamaRunning, ollamaState } from "./ollama-state";
 
 interface Props {
   onClose: () => void;
+  /** The host Ollama runs on, as people know it ("this Mac", "mac-mini"). */
+  hostLabel?: string;
 }
 
 function formatSize(bytes: number): string {
@@ -36,7 +43,7 @@ function formatCount(n: number): string {
  * in the sidecar, so closing this modal mid-download never cancels it —
  * reopening (or any later open) reattaches to the running pull.
  */
-export function HfPullModal({ onClose }: Props): React.ReactElement {
+export function HfPullModal({ onClose, hostLabel = "your host" }: Props): React.ReactElement {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<HfSearchResult[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -44,6 +51,40 @@ export function HfPullModal({ onClose }: Props): React.ReactElement {
   const [highlight, setHighlight] = useState(0);
   const [pull, setPull] = useState<HfPullState | null>(null);
   const [starting, setStarting] = useState(false);
+  // What Ollama is doing on the host. A download goes into Ollama, so with
+  // Ollama missing or stopped there is nothing to search for yet. `null` until
+  // the host has answered once.
+  const [local, setLocal] = useState<LocalModelsState | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  /** Ask the host to look again. Resolves to whether Ollama is running now. */
+  const checkOllama = useCallback(async (): Promise<boolean> => {
+    setChecking(true);
+    try {
+      const state = await scanLocalModels();
+      setLocal(state);
+      return ollamaRunning(ollamaState(state));
+    } catch {
+      // The host didn't answer: keep what was last known.
+      return false;
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
+  // The last scan at once, then a fresh look: Ollama may have been opened since.
+  useEffect(() => {
+    let cancelled = false;
+    void getLocalModels()
+      .then((state) => {
+        if (!cancelled) setLocal((current) => current ?? state);
+      })
+      .catch(() => {});
+    void checkOllama();
+    return () => {
+      cancelled = true;
+    };
+  }, [checkOllama]);
 
   // Adopt a still-running pull (opened mid-download), but never a finished one
   // from a previous session with this modal.
@@ -110,6 +151,9 @@ export function HfPullModal({ onClose }: Props): React.ReactElement {
       setPull(await hfPull(repo));
     } catch (e) {
       setSearchError(e instanceof Error ? e.message : String(e));
+      // The host refuses a download when Ollama stopped answering: look again,
+      // so the window says what to do instead of leaving a search that can't work.
+      void checkOllama();
     } finally {
       setStarting(false);
     }
@@ -132,10 +176,34 @@ export function HfPullModal({ onClose }: Props): React.ReactElement {
   const installing = pull !== null && pull.phase !== "success" && pull.phase !== "error";
   const done = pull?.phase === "success";
   const failed = pull?.phase === "error";
+  const ollama = local ? ollamaState(local) : null;
+  // Known not to be running. Unknown (no answer yet) never blocks.
+  const needsOllama = ollama !== null && !ollamaRunning(ollama);
+
+  // A download that failed may have failed for want of Ollama: look, so the
+  // next step offered is the one that can work.
+  useEffect(() => {
+    if (failed) void checkOllama();
+  }, [failed, checkOllama]);
+
+  function searchAgain(): void {
+    setPull(null);
+    setQuery("");
+    setResults(null);
+  }
 
   return (
     <Modal title="Add a Hugging Face model" onClose={onClose} className="hf-modal">
-      {!pull && (
+      {!pull && ollama === null && <ListSkeleton rows={2} />}
+
+      {!pull && needsOllama && ollama && (
+        <div className="mcp-empty" role="status" style={{ color: theme.textMuted }}>
+          Models from Hugging Face are downloaded into Ollama.{" "}
+          <OllamaNotice state={ollama} hostLabel={hostLabel} />
+        </div>
+      )}
+
+      {!pull && ollama !== null && !needsOllama && (
         <>
           <div className="modal-label" style={{ color: theme.textMuted }}>
             Search Hugging Face, then pick a model to download with Ollama.
@@ -255,6 +323,11 @@ export function HfPullModal({ onClose }: Props): React.ReactElement {
               {pull.error ?? "The download failed."}
             </div>
           )}
+          {failed && needsOllama && ollama && (
+            <div className="mcp-empty" role="status" style={{ color: theme.textMuted }}>
+              <OllamaNotice state={ollama} hostLabel={hostLabel} />
+            </div>
+          )}
         </div>
       )}
 
@@ -268,16 +341,10 @@ export function HfPullModal({ onClose }: Props): React.ReactElement {
             Cancel download
           </button>
         )}
-        {(done || failed) && (
-          <button
-            className="modal-btn"
-            style={{ marginRight: "auto" }}
-            onClick={() => {
-              setPull(null);
-              setQuery("");
-              setResults(null);
-            }}
-          >
+        {/* Another download can only work with Ollama up: until it is, the
+            step offered is the one that gets it there. */}
+        {(done || failed) && !needsOllama && (
+          <button className="modal-btn" style={{ marginRight: "auto" }} onClick={searchAgain}>
             Download another
           </button>
         )}
@@ -285,6 +352,20 @@ export function HfPullModal({ onClose }: Props): React.ReactElement {
         <button className="modal-btn modal-btn-close" onClick={onClose}>
           {done ? "Done" : installing ? "Hide" : "Close"}
         </button>
+        {needsOllama && !installing && !done && (
+          <button
+            className="modal-btn primary"
+            disabled={checking}
+            onClick={() =>
+              void checkOllama().then((running) => {
+                // Back to the search once Ollama is up, with the failure cleared.
+                if (running && failed) searchAgain();
+              })
+            }
+          >
+            {checking ? "Checking…" : "Check again"}
+          </button>
+        )}
       </div>
     </Modal>
   );

@@ -12,6 +12,8 @@ const native = vi.hoisted(() => ({
   authOAuthCode: vi.fn(async () => {}),
   authOAuthCancel: vi.fn(async () => {}),
   authLogout: vi.fn(async () => {}),
+  authRecheckRefusedKey: vi.fn(async (): Promise<string> => "accepted"),
+  authRemoveRefusedKey: vi.fn(async () => {}),
   authStatusWithError: vi.fn(),
 }));
 
@@ -232,6 +234,20 @@ describe("ProviderLoginModal: the host restarting mid sign-in", () => {
     ).toBeTruthy();
   });
 
+  it("says to reopen Kleio when the host forgot this window, and offers no Try again", async () => {
+    open(provider(), "mac-mini-1");
+    await startSignIn();
+    hostSays({ providers: [], error: "unknown session" });
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(
+      screen.getByText(
+        "The sign-in stopped because Kleio restarted on mac-mini-1. Quit Kleio and open it again, then sign in.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Waiting…" })).toBeNull();
+  });
+
   it("keeps waiting while the host can't be reached, and on a host too old to say", async () => {
     open();
     await startSignIn();
@@ -422,5 +438,171 @@ describe("ProviderLoginModal: saving an API key", () => {
     cleanup();
     open({ ...GLM, connected: true, connectedMethods: ["apikey"] });
     expect(screen.queryByText(/couldn't be asked about the key/)).toBeNull();
+  });
+});
+
+describe("ProviderLoginModal: a key the provider refused in a chat", () => {
+  const AT = Date.UTC(2026, 11, 3, 12);
+  const DAY = new Date(AT).toLocaleDateString(undefined, { day: "numeric", month: "long" });
+  const REFUSED = provider({
+    value: "glm",
+    label: "Z.AI (GLM)",
+    methods: ["apikey"],
+    apiKeyLabel: "Z.AI",
+    keyState: "refused",
+    keyRefusedAt: AT,
+  });
+  const settle = async (): Promise<void> => {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  };
+  const press = async (name: string): Promise<void> => {
+    fireEvent.click(screen.getByRole("button", { name }));
+    await settle();
+  };
+
+  it("says who refused it and when, that it was kept, and offers the three ways on", () => {
+    open(REFUSED);
+    const block = screen.getByRole("group", { name: "Refused API key" });
+    expect(block.textContent).toContain(`Z.AI refused this key on ${DAY}.`);
+    expect(block.textContent).toContain(
+      "Kleio stopped using it and kept it, so you can check it again.",
+    );
+    for (const name of ["Check again", "Replace key", "Remove key"]) {
+      expect(screen.getByRole("button", { name })).toBeTruthy();
+    }
+    cleanup();
+    // An older host that gives no time still says who.
+    open({ ...REFUSED, keyRefusedAt: undefined });
+    expect(screen.getByRole("group", { name: "Refused API key" }).textContent).toContain(
+      "Z.AI refused this key.",
+    );
+    cleanup();
+    open({ ...REFUSED, keyState: undefined });
+    expect(screen.queryByRole("group", { name: "Refused API key" })).toBeNull();
+  });
+
+  it("closes when the provider accepts the key on Check again", async () => {
+    const { onClose, onChanged } = open(REFUSED);
+    await press("Check again");
+    expect(native.authRecheckRefusedKey).toHaveBeenCalledWith("glm", undefined);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["refused", "Z.AI still refuses this key. Replace it, or remove it."],
+    ["unknown", "Couldn't reach Z.AI to check the key. Try again in a moment."],
+    ["no_check", "Z.AI has no way to check a key without using it. Replace it, or remove it."],
+  ])("stays open and says so in plain words when the answer is %s", async (result, words) => {
+    native.authRecheckRefusedKey.mockResolvedValueOnce(result);
+    const { onClose, onChanged } = open(REFUSED);
+    await press("Check again");
+    expect(screen.getByText(words)).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
+    // Ready to be pressed again.
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Check again" }).disabled).toBe(
+      false,
+    );
+  });
+
+  it("says when the host couldn't be asked at all", async () => {
+    native.authRecheckRefusedKey.mockRejectedValueOnce(new Error("session not ready"));
+    open(REFUSED, "mac-mini");
+    await press("Check again");
+    expect(
+      screen.getByText("Kleio is still connecting to mac-mini. Try again in a moment."),
+    ).toBeTruthy();
+  });
+
+  it("removes the key on Remove key", async () => {
+    const { onClose, onChanged } = open({ ...REFUSED, keyRefusedVariant: "xiaomi-credits" });
+    await press("Remove key");
+    expect(native.authRemoveRefusedKey).toHaveBeenCalledWith("glm", "xiaomi-credits");
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes to the key field on Replace key, where a new key is saved as usual", async () => {
+    vi.useFakeTimers();
+    try {
+      // A provider with two ways in starts at the comparison, with no field yet.
+      const { onClose } = open({ ...REFUSED, value: "xai", methods: ["oauth", "apikey"] });
+      expect(screen.queryByPlaceholderText("Paste your API key")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Replace key" }));
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      const field = screen.getByPlaceholderText("Paste your API key");
+      expect(document.activeElement).toBe(field);
+      fireEvent.change(field, { target: { value: "new-key" } });
+      fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(native.authApiKey).toHaveBeenCalledWith("xai", "new-key", undefined);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("ProviderLoginModal: where a key comes from", () => {
+  it("offers the provider's own key page under the field, opened in the browser", () => {
+    open(
+      provider({
+        value: "glm",
+        label: "Z.AI (GLM)",
+        methods: ["apikey"],
+        apiKeyLabel: "Z.AI",
+        apiKeyUrl: "https://z.ai/manage-apikey/apikey-list",
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Get a key from Z.AI" }));
+    expect(native.openUrl.mock.calls).toEqual([["https://z.ai/manage-apikey/apikey-list"]]);
+  });
+
+  it("follows the kind of key chosen, for a provider with more than one", () => {
+    open(
+      provider({
+        value: "xiaomi",
+        label: "Xiaomi (MiMo)",
+        methods: ["apikey"],
+        apiKeyLabel: "Xiaomi MiMo",
+        apiKeyUrl: "https://platform.xiaomimimo.com/console/plan-manage",
+        apiKeyVariants: [
+          {
+            key: "xiaomi",
+            label: "Token Plan",
+            apiKeyUrl: "https://platform.xiaomimimo.com/console/plan-manage",
+          },
+          {
+            key: "xiaomi-credits",
+            label: "API Credits",
+            apiKeyUrl: "https://platform.xiaomimimo.com/console/api-keys",
+          },
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "API Credits" }));
+    fireEvent.click(screen.getByRole("button", { name: "Get a key from Xiaomi MiMo" }));
+    expect(native.openUrl.mock.calls).toEqual([
+      ["https://platform.xiaomimimo.com/console/api-keys"],
+    ]);
+  });
+
+  it("offers no link when the host names no page, or one that isn't https", () => {
+    const GLM = provider({ value: "glm", label: "Z.AI (GLM)", methods: ["apikey"] });
+    open(GLM);
+    expect(screen.queryByRole("button", { name: /Get a key/ })).toBeNull();
+    cleanup();
+    open({ ...GLM, apiKeyUrl: "http://z.ai/keys" });
+    expect(screen.queryByRole("button", { name: /Get a key/ })).toBeNull();
+    cleanup();
+    open({ ...GLM, apiKeyUrl: "file:///etc/passwd" });
+    expect(screen.queryByRole("button", { name: /Get a key/ })).toBeNull();
   });
 });

@@ -1420,6 +1420,14 @@ html:root .settings-screen .pv-inside > li:nth-child(2) {
 html:root .settings-screen .pv-inside > li:nth-child(3) {
   right: 6.5%;
 }
+/* Two nodes (no Tinfoil on the host): the pair sits centred. */
+html:root .settings-screen .pv-inside.is-two > li:nth-child(1) {
+  left: 18%;
+}
+html:root .settings-screen .pv-inside.is-two > li:nth-child(2) {
+  left: auto;
+  right: 18%;
+}
 html:root .settings-screen :is(.pv-node, .pv-add-row) {
   border: 0;
   background: none;
@@ -1480,6 +1488,10 @@ html:root .settings-screen .pv-dot {
 html:root .settings-screen .pv-dot.is-on {
   border-color: var(--kleio-done);
   background: var(--kleio-done);
+}
+/* A key the provider refused: marked as needing the user, not as off. */
+html:root .settings-screen .pv-dot.is-fault {
+  border-color: var(--error);
 }
 html:root .settings-screen .pv-name {
   font-size: 13px;
@@ -1552,6 +1564,44 @@ html:root .settings-screen .pv-add {
   margin-top: 30px;
   padding-top: 22px;
   border-top: 1px solid var(--kleio-rule);
+}
+/* A first run opens on these sections: the first has nothing above it to be ruled off from. */
+html:root .settings-screen .pv-add.pv-first {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+/* Under another section's rows, which are ruled already: a second rule reads as an empty row. */
+html:root .settings-screen .pv-add.pv-after-rows {
+  padding-top: 0;
+  border-top: 0;
+}
+/* On a first run the ring comes last, under the sections. */
+html:root .settings-screen .pv-boundary.is-last {
+  margin-top: 34px;
+}
+/* A key provider's row, with the link to where its key is made beside it. */
+html:root .settings-screen .pv-key-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  border-bottom: 1px solid var(--kleio-rule);
+}
+html:root .settings-screen .pv-key-item .pv-add-row {
+  border-bottom: 0;
+}
+html:root .settings-screen .pv-key-link {
+  min-height: 44px;
+  padding: 8px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--kleio-lapis);
+  text-decoration: underline;
+  white-space: nowrap;
+  cursor: pointer;
 }
 html:root .settings-screen .pv-add-line {
   margin: 10px 0 0;

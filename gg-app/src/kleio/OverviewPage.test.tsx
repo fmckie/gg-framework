@@ -375,7 +375,7 @@ describe("OverviewPage's first run", () => {
     const hero = screen.getByRole("region", { name: "Thinks with the models you choose" });
     expect(
       within(hero).getByText(
-        "Connect Anthropic, OpenAI or another provider, and Kleio can think alongside you.",
+        "Sign in to Claude or ChatGPT, or paste an API key. It takes a minute.",
       ),
     ).toBeTruthy();
     const cta = within(hero).getByRole("button", { name: "Connect a model" });
@@ -770,6 +770,29 @@ describe("OverviewPage when something needs a look", () => {
     expect(status("tools")).toBe("airtable isn't working · notion needs signing in again");
     // A fault outranks a sign-in for the mark.
     expect(mark("tools")).toBe("is-fault");
+  });
+
+  it("says whose key was refused when that leaves no model", async () => {
+    vi.mocked(authStatusWithError).mockResolvedValue({
+      providers: [
+        provider(false),
+        {
+          value: "glm",
+          label: "Z.AI (GLM)",
+          apiKeyLabel: "Z.AI",
+          description: "",
+          methods: ["apikey"],
+          connected: false,
+          connectedMethods: [],
+          keyState: "refused",
+          keyRefusedAt: 1,
+        },
+      ],
+      error: null,
+    });
+    await renderPage();
+    expect(status("models")).toBe("Z.AI refused your key");
+    expect(mark("models")).toBe("is-fault");
   });
 
   it("names the apps that need signing in again", async () => {
