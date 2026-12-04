@@ -108,6 +108,64 @@ export function handleAuthRoutes(
     return true;
   }
 
+  // A key the provider refused mid-chat is set aside, not deleted. These two
+  // act on it: ask the provider again (only "accepted" puts it back), or delete it.
+  if (method === "POST" && (url === "/auth/key/recheck" || url === "/auth/key/remove")) {
+    void readBody(req, res).then(async (raw) => {
+      if (raw === null) return;
+      let provider = "";
+      let variant: string | undefined;
+      try {
+        const body = JSON.parse(raw) as { provider?: string; variant?: string };
+        provider = body.provider ?? "";
+        variant = body.variant;
+      } catch {
+        json(res, 400, { error: "invalid JSON body" });
+        return;
+      }
+      const meta = AUTH_PROVIDERS.find((p) => p.value === provider);
+      if (!meta || !meta.methods.includes("apikey")) {
+        json(res, 400, { error: "provider does not support API key auth" });
+        return;
+      }
+      // Only this provider's own storage keys: the body never names a file entry.
+      const keys = meta.apiKeyVariants?.map((v) => v.key) ?? [provider];
+      const candidates = variant && keys.includes(variant) ? [variant] : keys;
+      let storageKey: string | undefined;
+      for (const k of candidates) {
+        if (await ctx.auth.refusedKey(k)) {
+          storageKey = k;
+          break;
+        }
+      }
+      if (url === "/auth/key/remove") {
+        const removed = storageKey ? await ctx.auth.removeRefusedKey(storageKey) : false;
+        if (removed) {
+          log("INFO", "auth", "Refused API key removed", { provider: storageKey ?? provider });
+          ctx.broadcastAll("auth_change", { provider });
+        }
+        json(res, 200, { ok: true, removed });
+        return;
+      }
+      const result = storageKey
+        ? await ctx.auth.recheckRefusedKey(storageKey, {
+            check: (k, key) => ctx.checkApiKey(provider, key, k),
+          })
+        : "missing";
+      log("INFO", "auth", "Refused API key checked again", {
+        provider: storageKey ?? provider,
+        result,
+      });
+      if (result === "accepted") {
+        // Back in use: the provider is connected again and its models are back.
+        ctx.broadcastAll("auth_change", { provider });
+        ctx.broadcastAll("models_change", {});
+      }
+      json(res, 200, { ok: true, result });
+    });
+    return true;
+  }
+
   if (method === "POST" && url === "/auth/oauth/start") {
     void readBody(req, res).then((raw) => {
       if (raw === null) return;

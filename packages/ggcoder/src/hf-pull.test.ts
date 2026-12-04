@@ -3,6 +3,9 @@ import {
   advancesPhase,
   explainPullFailure,
   formatCount,
+  ollamaAnswers,
+  ollamaHasModel,
+  ollamaServerUrl,
   isValidHfRepoId,
   parseOllamaPullLine,
   pickGgufQuant,
@@ -222,6 +225,18 @@ describe("explainPullFailure", () => {
     ).toMatch(/split GGUF shards/);
     expect(explainPullFailure("Error: 429: rate limited")).toMatch(/rate-limited this machine/);
   });
+  it("says Ollama isn't running instead of the command's raw words", () => {
+    const words = "Ollama isn't running on this host. Open Ollama, then try again.";
+    for (const raw of [
+      "Error: ollama server not responding - could not find ollama app",
+      "Error: could not connect to ollama server, run 'ollama serve' to start it",
+      'Error: Head "http://127.0.0.1:11434/": dial tcp 127.0.0.1:11434: connect: connection refused',
+      // Killed partway: progress frames, then the refusal.
+      'pulling ed5fa30c487b:  41% ▕██ ▏ 43 MB/105 MB\u001b[K Error: Post "http://127.0.0.1:11434/api/pull": dial tcp: connection refused',
+    ]) {
+      expect(explainPullFailure(raw)).toBe(words);
+    }
+  });
   it("shows the readable sentence, not the raw TUI frame", () => {
     // Verbatim tail of a real failed pull: bar glyphs, cursor codes, redraws.
     const noisy =
@@ -245,5 +260,57 @@ describe("formatCount", () => {
     expect(formatCount(2_400_000)).toBe("2.4M");
     expect(formatCount(45_000)).toBe("45K");
     expect(formatCount(712)).toBe("712");
+  });
+});
+
+describe("where Ollama's server is", () => {
+  it("is the default local address unless OLLAMA_HOST says otherwise", () => {
+    expect(ollamaServerUrl({})).toBe("http://127.0.0.1:11434");
+    expect(ollamaServerUrl({ OLLAMA_HOST: "  " })).toBe("http://127.0.0.1:11434");
+    expect(ollamaServerUrl({ OLLAMA_HOST: "127.0.0.1:11999" })).toBe("http://127.0.0.1:11999");
+    expect(ollamaServerUrl({ OLLAMA_HOST: "gpu-box" })).toBe("http://gpu-box:11434");
+    expect(ollamaServerUrl({ OLLAMA_HOST: "https://ollama.example" })).toBe(
+      "https://ollama.example:443",
+    );
+    // Listening everywhere is asked on this machine.
+    expect(ollamaServerUrl({ OLLAMA_HOST: "0.0.0.0:11434" })).toBe("http://127.0.0.1:11434");
+    // Nonsense falls back rather than being asked.
+    expect(ollamaServerUrl({ OLLAMA_HOST: "file:///etc/passwd" })).toBe("http://127.0.0.1:11434");
+  });
+
+  it("answers yes only when the server replies, and never throws", async () => {
+    const asked: string[] = [];
+    const replying = (status: number): typeof fetch =>
+      (async (url: string | URL | Request) => {
+        asked.push(String(url));
+        return new Response("{}", { status });
+      }) as typeof fetch;
+    expect(await ollamaAnswers({ env: {}, fetch: replying(200) })).toBe(true);
+    expect(asked).toEqual(["http://127.0.0.1:11434/api/version"]);
+    expect(await ollamaAnswers({ env: {}, fetch: replying(500) })).toBe(false);
+    const refused = (async () => {
+      throw new TypeError("fetch failed");
+    }) as typeof fetch;
+    expect(await ollamaAnswers({ env: {}, fetch: refused })).toBe(false);
+  });
+
+  it("asks Ollama for the model itself, and says no when it can't be asked", async () => {
+    const asked: { url: string; body: unknown }[] = [];
+    const replying = (status: number): typeof fetch =>
+      (async (url: string | URL | Request, init?: RequestInit) => {
+        asked.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+        return new Response("{}", { status });
+      }) as typeof fetch;
+    expect(await ollamaHasModel("hf.co/org/m:Q4_K_M", { env: {}, fetch: replying(200) })).toBe(
+      true,
+    );
+    expect(asked).toEqual([
+      { url: "http://127.0.0.1:11434/api/show", body: { model: "hf.co/org/m:Q4_K_M" } },
+    ]);
+    expect(await ollamaHasModel("hf.co/org/m", { env: {}, fetch: replying(404) })).toBe(false);
+    const refused = (async () => {
+      throw new TypeError("fetch failed");
+    }) as typeof fetch;
+    expect(await ollamaHasModel("hf.co/org/m", { env: {}, fetch: refused })).toBe(false);
   });
 });

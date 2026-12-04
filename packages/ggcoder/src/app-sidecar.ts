@@ -59,6 +59,7 @@ import {
   findProbedModel,
   isLocalModelId,
   formatLocalModelId,
+  ollamaInstalled,
   parseLocalModelId,
   ollamaServedContext,
   toModelInfo as localModelInfo,
@@ -1322,8 +1323,11 @@ async function createSession(
         loaded?: boolean;
       }[];
     }[];
+    ollama: { installed: boolean };
   } {
     return {
+      // Looked up each time (a few file checks): installing Ollama must show on the next ask.
+      ollama: { installed: ollamaInstalled() },
       endpoints: localProbes.map((probe) => ({
         id: probe.endpoint.id,
         label: probe.endpoint.label,
@@ -1672,6 +1676,12 @@ async function createSession(
   // auth.json changed (a key's "not checked yet" mark is gone): every window's
   // provider list is stale.
   session.eventBus.on("key_confirmed", (d) => broadcastAll("auth_change", d));
+  // A key refused mid-chat was set aside: its provider is no longer connected,
+  // so every window's provider list and model picker are stale.
+  session.eventBus.on("key_refused", (d) => {
+    broadcastAll("auth_change", d);
+    broadcastAll("models_change", {});
+  });
   session.eventBus.on("hook", (d) => broadcast("hook", d));
   session.eventBus.on("diagnostics", (d) => broadcast("diagnostics", d));
   session.eventBus.on("security_notice", (d) => broadcast("security_notice", d));
@@ -2394,7 +2404,9 @@ async function createSession(
       oauthExhaustedUntil?: number;
       priorityNote?: string;
       methodGuidance: AuthMethodMeta[];
-      keyState?: "unchecked";
+      keyState?: "unchecked" | "refused";
+      keyRefusedAt?: number;
+      keyRefusedVariant?: string;
     })[];
     localConnected: boolean;
     signIn: string | null;
@@ -2447,6 +2459,17 @@ async function createSession(
             )
           : [];
         const keyUnchecked = keyCreds.length > 0 && keyCreds.every((c) => c.unchecked === true);
+        // A key the provider refused mid-chat, set aside and still on file.
+        let refused: { at: number; variant: string } | undefined;
+        if (p.methods.includes("apikey")) {
+          for (const k of apiKeyKeys) {
+            const info = await auth.refusedKey(k);
+            if (info) {
+              refused = { at: info.refusedAt, variant: k };
+              break;
+            }
+          }
+        }
 
         // `methodDetails` is the server-side lookup table behind
         // `methodGuidance` — shipping both would duplicate every string on the
@@ -2460,7 +2483,16 @@ async function createSession(
           ...(oauthSidelined ? { oauthExhaustedUntil: exhaustedUntil } : {}),
           ...(authPriorityNote(p.value) ? { priorityNote: authPriorityNote(p.value)! } : {}),
           methodGuidance: describeAuthMethods(p.value),
-          ...(keyUnchecked ? { keyState: "unchecked" as const } : {}),
+          ...(refused
+            ? {
+                keyState: "refused" as const,
+                keyRefusedAt: refused.at,
+                // Only where the provider has more than one kind of key (Xiaomi).
+                ...(p.apiKeyVariants ? { keyRefusedVariant: refused.variant } : {}),
+              }
+            : keyUnchecked
+              ? { keyState: "unchecked" as const }
+              : {}),
         };
       }),
     );

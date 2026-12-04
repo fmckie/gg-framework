@@ -135,3 +135,89 @@ describe("POST /auth/apikey", () => {
     expect(checkApiKey).not.toHaveBeenCalled();
   });
 });
+
+describe("a key the provider refused, set aside on the host", () => {
+  async function post(route: string, body: Record<string, unknown>) {
+    const res = await fetch(`${base}${route}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+  }
+  async function setAside(storageKey: string): Promise<void> {
+    await auth.setCredentials(storageKey, {
+      accessToken: "the-key",
+      refreshToken: "",
+      expiresAt: Date.now() + 60_000,
+    });
+    await auth.setAsideRejectedApiKey(storageKey, { status: 401 });
+  }
+
+  it("puts it back in use when the provider accepts it on Check again", async () => {
+    await setAside("glm");
+    const res = await post("/auth/key/recheck", { provider: "glm" });
+
+    expect(res).toEqual({ status: 200, json: { ok: true, result: "accepted" } });
+    expect(checkApiKey).toHaveBeenCalledWith("glm", "the-key", "glm");
+    expect(Object.keys(await onDisk())).toEqual(["glm"]);
+    expect(await auth.hasProviderAuth("glm")).toBe(true);
+    expect(broadcastAll.mock.calls.map(([type]) => type)).toEqual(["auth_change", "models_change"]);
+  });
+
+  it("leaves it set aside, and tells no window, when the answer isn't yes", async () => {
+    await setAside("glm");
+    for (const v of ["refused", "unknown"] as const) {
+      verdict = { verdict: v };
+      expect((await post("/auth/key/recheck", { provider: "glm" })).json).toEqual({
+        ok: true,
+        result: v,
+      });
+    }
+    expect(Object.keys(await onDisk())).toEqual(["refused:glm"]);
+    expect(broadcastAll).not.toHaveBeenCalled();
+  });
+
+  it("says when the provider can't be asked, or nothing is set aside", async () => {
+    await setAside("sakana");
+    expect((await post("/auth/key/recheck", { provider: "sakana" })).json.result).toBe("no_check");
+    expect((await post("/auth/key/recheck", { provider: "deepseek" })).json.result).toBe("missing");
+    expect(checkApiKey).not.toHaveBeenCalled();
+  });
+
+  it("finds the kind of key that was refused, for a provider with two", async () => {
+    await setAside("xiaomi-credits");
+    const res = await post("/auth/key/recheck", { provider: "xiaomi" });
+    expect(res.json.result).toBe("accepted");
+    expect(checkApiKey).toHaveBeenCalledWith("xiaomi", "the-key", "xiaomi-credits");
+    expect(Object.keys(await onDisk())).toEqual(["xiaomi-credits"]);
+  });
+
+  it("deletes it on Remove key, and only it", async () => {
+    await setAside("glm");
+    await setAside("deepseek");
+    const res = await post("/auth/key/remove", { provider: "glm" });
+
+    expect(res).toEqual({ status: 200, json: { ok: true, removed: true } });
+    expect(Object.keys(await onDisk())).toEqual(["refused:deepseek"]);
+    expect(broadcastAll.mock.calls).toEqual([["auth_change", { provider: "glm" }]]);
+    // Nothing left to remove: still fine, and nobody is told.
+    broadcastAll.mockClear();
+    expect((await post("/auth/key/remove", { provider: "glm" })).json).toEqual({
+      ok: true,
+      removed: false,
+    });
+    expect(broadcastAll).not.toHaveBeenCalled();
+  });
+
+  it("only acts on a provider that takes a key, never on a name from the request", async () => {
+    await setAside("glm");
+    expect((await post("/auth/key/remove", { provider: "anthropic" })).status).toBe(400);
+    expect((await post("/auth/key/remove", { provider: "refused:glm" })).status).toBe(400);
+    // A variant that isn't this provider's is ignored, not looked up.
+    expect(
+      (await post("/auth/key/remove", { provider: "deepseek", variant: "glm" })).json.removed,
+    ).toBe(false);
+    expect(Object.keys(await onDisk())).toEqual(["refused:glm"]);
+  });
+});

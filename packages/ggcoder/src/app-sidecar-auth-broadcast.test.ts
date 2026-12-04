@@ -6,6 +6,7 @@ import { execFileSync, spawn, type ChildProcessByStdio } from "node:child_proces
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ollamaInstalled } from "@kleio/core";
 import { removeWhenReleased } from "./core/lsp/test-support.js";
 
 /**
@@ -465,6 +466,31 @@ describe("connecting a provider", () => {
     await waitFor(
       async () => (await keyStates()).deepseek?.toString() === [true, undefined].toString(),
     );
+
+    // A key the provider refused mid-chat is set aside: not connected, and
+    // the status says so with the time, without ever carrying the key.
+    stored["refused:deepseek"] = { ...stored.deepseek!, refusedAt: 1_700_000_000_000 };
+    delete stored.deepseek;
+    await fs.writeFile(authFile, JSON.stringify(stored));
+    await waitFor(
+      async () => (await keyStates()).deepseek?.toString() === [false, "refused"].toString(),
+    );
+    const status = await request("GET", "/auth/status", { session: windowA });
+    const deepseek = (status.json.providers as Record<string, unknown>[]).find(
+      (p) => p.value === "deepseek",
+    );
+    expect(deepseek?.keyRefusedAt).toBe(1_700_000_000_000);
+    // The key form's "Get a key" link comes from the host's list.
+    expect(deepseek?.apiKeyUrl).toBe("https://platform.deepseek.com/api_keys");
+    expect(JSON.stringify(status.json)).not.toContain("sk-test-key");
+
+    // Remove key deletes it, and the provider is plainly not connected again.
+    const removed = await request("POST", "/auth/key/remove", {
+      session: windowA,
+      body: { provider: "deepseek" },
+    });
+    expect(removed.json).toEqual({ ok: true, removed: true });
+    expect((await keyStates()).deepseek).toEqual([false, undefined]);
   }, 90_000);
 
   it("closes the login modal in every window via auth_done", async () => {
@@ -811,6 +837,22 @@ describe("dual-auth providers (OAuth + API key)", () => {
     const after = await providerStatus(session, "xai");
     expect(after.connectedMethods).toEqual(["oauth"]);
     expect(after.connected).toBe(true);
+  }, 90_000);
+
+  it("says whether Ollama is installed on the host, looked up on every ask", async () => {
+    const session = await createSession();
+    const installed = async (): Promise<unknown> =>
+      ((await request("GET", "/local", { session })).json.ollama as { installed?: unknown })
+        ?.installed;
+    // The daemon runs with this test's environment and the temp home.
+    const expected = ollamaInstalled({ env: { ...process.env, HOME: tmpHome }, home: tmpHome });
+    expect(await installed()).toBe(expected);
+
+    // Where this machine has no Ollama, installing it shows without a restart.
+    if (!expected && process.platform === "darwin") {
+      await fs.mkdir(path.join(tmpHome, "Applications", "Ollama.app"), { recursive: true });
+      expect(await installed()).toBe(true);
+    }
   }, 90_000);
 
   // Gemini is hidden (gg-core hidden-providers.ts): Google no longer serves

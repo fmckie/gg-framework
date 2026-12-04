@@ -136,8 +136,15 @@ export interface SessionRouteContext {
       oauthExhaustedUntil?: number;
       priorityNote?: string;
       methodGuidance: AuthMethodMeta[];
-      /** Set when the provider's API key isn't a plain, confirmed one. */
-      keyState?: "unchecked";
+      /**
+       * Set when the provider's API key isn't a plain, confirmed one.
+       * `refused`: the provider refused it mid-chat and it was set aside.
+       */
+      keyState?: "unchecked" | "refused";
+      /** When the set-aside key was refused (ms). */
+      keyRefusedAt?: number;
+      /** Which kind of key was refused, for a provider with more than one. */
+      keyRefusedVariant?: string;
     })[];
     localConnected: boolean;
     /** The provider this window is signing in to right now, if any. */
