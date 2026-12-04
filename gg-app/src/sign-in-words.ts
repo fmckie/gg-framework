@@ -98,6 +98,19 @@ export function restartedWords(hostLabel: string): string {
   return `The sign-in stopped because Kleio restarted on ${hostLabel}. Try again.`;
 }
 
+/** The host's answer once it has restarted and forgotten this window's session. */
+export function isSessionLost(error: unknown): boolean {
+  return /unknown session/i.test(error instanceof Error ? error.message : String(error));
+}
+
+// The app can't make a new session by itself yet, so only reopening helps.
+const REOPEN = "Quit Kleio and open it again, then sign in.";
+
+/** A sign-in cut off by a host restart that also forgot this window. */
+export function sessionLostWords(hostLabel: string): string {
+  return `The sign-in stopped because Kleio restarted on ${hostLabel}. ${REOPEN}`;
+}
+
 /** The pasted code or address arrived after the sign-in had already ended. */
 export const ENDED_WORDS = "This sign-in has ended. Try again.";
 
@@ -136,6 +149,7 @@ function failureWords(hostMessage: string): string {
 export function requestFailedWords(error: unknown, hostLabel: string): string {
   const text = (error instanceof Error ? error.message : String(error)).replace(/^Error:\s*/, "");
   if (/no login is awaiting a code/i.test(text)) return ENDED_WORDS;
+  if (isSessionLost(text)) return `Kleio restarted on ${hostLabel}. ${REOPEN}`;
   if (/not ready|still connecting/i.test(text)) {
     return `Kleio is still connecting to ${hostLabel}. Try again in a moment.`;
   }

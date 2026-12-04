@@ -1,13 +1,24 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { SidecarEvent } from "./agent";
-import { hfPull, hfPullCancel, hfPullStatus, hfSearch } from "./agent";
+import type { LocalModelsState, SidecarEvent } from "./agent";
+import {
+  getLocalModels,
+  hfPull,
+  hfPullCancel,
+  hfPullStatus,
+  hfSearch,
+  openUrl,
+  scanLocalModels,
+} from "./agent";
 import { HfPullModal } from "./HfPullModal";
 
 const listeners = vi.hoisted(() => new Set<(e: SidecarEvent) => void>());
 
 vi.mock("./agent", () => ({
+  getLocalModels: vi.fn(),
+  scanLocalModels: vi.fn(),
+  openUrl: vi.fn(async () => {}),
   hfSearch: vi.fn(),
   hfPull: vi.fn(),
   hfPullStatus: vi.fn(),
@@ -30,6 +41,32 @@ const hfSearchMock = vi.mocked(hfSearch);
 const hfPullMock = vi.mocked(hfPull);
 const hfPullStatusMock = vi.mocked(hfPullStatus);
 const hfPullCancelMock = vi.mocked(hfPullCancel);
+const getLocalModelsMock = vi.mocked(getLocalModels);
+const scanLocalModelsMock = vi.mocked(scanLocalModels);
+
+const OLLAMA_ROW = {
+  id: "ollama",
+  label: "Ollama",
+  baseUrl: "http://127.0.0.1:11434/v1",
+  kind: "ollama" as const,
+  custom: false,
+  reachable: true,
+  models: [],
+};
+const RUNNING: LocalModelsState = { endpoints: [OLLAMA_ROW], ollama: { installed: true } };
+const STOPPED: LocalModelsState = {
+  endpoints: [{ ...OLLAMA_ROW, reachable: false }],
+  ollama: { installed: true },
+};
+const MISSING: LocalModelsState = {
+  endpoints: [{ ...OLLAMA_ROW, reachable: false }],
+  ollama: { installed: false },
+};
+/** What the host says Ollama is doing, now and on the next look. */
+function hostHas(state: LocalModelsState): void {
+  getLocalModelsMock.mockResolvedValue(state);
+  scanLocalModelsMock.mockResolvedValue(state);
+}
 
 const PULL = {
   repo: "HuggingFaceTB/SmolLM2-135M-Instruct-GGUF",
@@ -55,6 +92,10 @@ beforeEach(() => {
   hfPullMock.mockReset();
   hfPullStatusMock.mockReset().mockResolvedValue(null);
   hfPullCancelMock.mockReset().mockResolvedValue(undefined);
+  getLocalModelsMock.mockReset();
+  scanLocalModelsMock.mockReset();
+  vi.mocked(openUrl).mockClear();
+  hostHas(RUNNING);
 });
 afterEach(cleanup);
 
@@ -196,5 +237,122 @@ describe("HfPullModal install", () => {
       fireEvent.click(screen.getByText("Cancel download"));
     });
     expect(hfPullCancelMock).toHaveBeenCalledOnce();
+  });
+});
+
+describe("HfPullModal without Ollama", () => {
+  async function show(): Promise<void> {
+    await act(async () => {
+      render(<HfPullModal onClose={vi.fn()} hostLabel="this Mac" />);
+    });
+  }
+  const notice = (): string => screen.getByRole("status").textContent ?? "";
+
+  it("offers no search while Ollama is missing, and says where to get it", async () => {
+    hostHas(MISSING);
+    await show();
+
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(notice()).toBe(
+      "Models from Hugging Face are downloaded into Ollama. Kleio couldn't find Ollama on this Mac. Ollama runs models on your own computer, free. Download it from ollama.com/download, open it on this Mac, then press Check again.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "ollama.com/download" }));
+    expect(vi.mocked(openUrl).mock.calls).toEqual([["https://ollama.com/download"]]);
+    expect(hfSearchMock).not.toHaveBeenCalled();
+  });
+
+  it("offers no search while Ollama is stopped, and the search once Check again finds it", async () => {
+    hostHas(STOPPED);
+    await show();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(notice()).toContain(
+      "Ollama is installed on this Mac but isn't running. Open Ollama there, then press Check again.",
+    );
+
+    scanLocalModelsMock.mockResolvedValue(RUNNING);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    });
+    expect(screen.getByRole("combobox")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+  });
+
+  it("still shows a download that is already running, whatever Ollama's last answer was", async () => {
+    hostHas(STOPPED);
+    hfPullStatusMock.mockResolvedValue({ ...PULL, phase: "downloading", percent: 40 });
+    await show();
+    expect(screen.getByRole("progressbar")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+  });
+
+  it("after a download fails for want of Ollama, offers Check again, not another download", async () => {
+    await show();
+    hfSearchMock.mockResolvedValue([{ id: PULL.repo, downloads: 5, likes: 1, updatedAt: null }]);
+    hfPullMock.mockResolvedValue(PULL);
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "smollm2" } });
+    await waitFor(() => expect(screen.getByRole("option")).toBeTruthy());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("option"));
+    });
+
+    // Ollama was quit partway: the host says why, and the next look agrees.
+    scanLocalModelsMock.mockResolvedValue(STOPPED);
+    await emit("hf_pull", {
+      ...PULL,
+      phase: "error",
+      error: "Ollama isn't running on this host. Open Ollama, then try again.",
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy());
+    expect(
+      screen.getByText("Ollama isn't running on this host. Open Ollama, then try again."),
+    ).toBeTruthy();
+    expect(screen.queryByText("Download another")).toBeNull();
+
+    // Ollama is opened again: back to the search, with the failure cleared.
+    scanLocalModelsMock.mockResolvedValue(RUNNING);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    });
+    expect(screen.getByRole("combobox")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("when the host refuses to start a download for want of Ollama, says what to do", async () => {
+    await show();
+    hfSearchMock.mockResolvedValue([{ id: PULL.repo, downloads: 5, likes: 1, updatedAt: null }]);
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "smollm2" } });
+    await waitFor(() => expect(screen.getByRole("option")).toBeTruthy());
+
+    // Ollama was quit after the window opened: the host refuses, and the next look agrees.
+    hfPullMock.mockRejectedValue(
+      new Error("Ollama isn't running on this host. Open Ollama, then try again."),
+    );
+    scanLocalModelsMock.mockResolvedValue(STOPPED);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("option"));
+    });
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy());
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(notice()).toContain("Ollama is installed on this Mac but isn't running.");
+  });
+
+  it("keeps Download another after a failure that had nothing to do with Ollama", async () => {
+    hfPullStatusMock.mockResolvedValue(null);
+    await show();
+    await emit("hf_pull", { ...PULL, phase: "error", error: "Hugging Face has no GGUF file." });
+    await waitFor(() => expect(scanLocalModelsMock).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Download another")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+  });
+
+  it("doesn't block the search on a host that can't be asked about Ollama", async () => {
+    getLocalModelsMock.mockRejectedValue(new Error("not ready"));
+    scanLocalModelsMock.mockRejectedValue(new Error("not ready"));
+    await show();
+    // Nothing known: no claim that Ollama is missing, and no dead end either.
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
   });
 });

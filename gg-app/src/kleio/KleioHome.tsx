@@ -15,6 +15,7 @@ import { refreshVoiceReady, talkToKleio, useVoiceReady } from "./VoiceMode";
 import { useCallOpen } from "./voiceCall";
 import { KleioMark } from "./KleioMark";
 import { hasUsableLocalModel } from "./privateModels";
+import { refusedProvider } from "../provider-state";
 import { useKleioRemote } from "./useKleioRemote";
 import { diagnosisText } from "./connectionDiagnosis";
 import { useHostReach, useHostReachWords } from "./hostReach";
@@ -47,6 +48,8 @@ export function KleioHome({
 }: Props): React.ReactElement {
   const { status } = useKleioRemote();
   const [ready, setReady] = useState<{ folder: boolean; model: boolean } | null>(null);
+  // With no model: the provider whose key was refused, so the words can say why.
+  const [refused, setRefused] = useState<string | null>(null);
   const [version, setVersion] = useState<string | null>(null);
   const backgroundOn = useHomeBackgroundEnabled();
   // The voice screen covers this one and moves its own waves: these hold still.
@@ -84,6 +87,8 @@ export function KleioHome({
     // replacing this phone's session) is unknown, not "nobody signed in".
     const signedIn = auth && !auth.error ? auth.providers.some((p) => p.connected) : null;
     const localReady = local ? hasUsableLocalModel(local) : null;
+    const lost = auth && !auth.error ? refusedProvider(auth.providers) : undefined;
+    setRefused(lost ? (lost.apiKeyLabel ?? lost.label) : null);
     setReady({
       folder: settings ? (settings.configured ?? Boolean(settings.projectsRoot)) : true,
       model: signedIn !== false || localReady === true,
@@ -105,7 +110,12 @@ export function KleioHome({
   const codeReady = ready === null || (ready.folder && ready.model);
 
   function needModel(): void {
-    toast("Connect an AI model first.", "warning");
+    toast(
+      refused
+        ? `${refused} refused your key. Fix it in AI Providers.`
+        : "Connect an AI model first.",
+      "warning",
+    );
     onSettings("providers");
   }
 

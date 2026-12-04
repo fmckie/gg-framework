@@ -17,3 +17,18 @@ export function connectedForSure(p: AuthProvider): boolean {
 }
 
 export const KEY_NOT_CHECKED = "Key saved, not checked yet";
+
+/**
+ * The provider refused the stored key mid-chat and nothing else connects it.
+ * The host set the key aside: it is still on file, but no longer used.
+ */
+export function keyRefused(p: AuthProvider): boolean {
+  return p.keyState === "refused" && !p.connected;
+}
+
+export const KEY_REFUSED = "Key refused";
+
+/** The first provider whose only way in is a key it refused, if any. */
+export function refusedProvider(providers: readonly AuthProvider[]): AuthProvider | undefined {
+  return providers.find(keyRefused);
+}

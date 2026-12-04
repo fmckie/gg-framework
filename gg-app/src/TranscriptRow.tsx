@@ -162,6 +162,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   animateIn = false,
   errorActive = false,
   errorModelPicker,
+  onFixProvider,
   onContentGrow,
   onAskAnswer,
   onAskType,
@@ -173,6 +174,8 @@ export const TranscriptRow = memo(function TranscriptRow({
   errorActive?: boolean;
   /** Model or provider switcher offered by the active error row. */
   errorModelPicker?: React.ReactNode;
+  /** Opens a provider's window in AI Providers. Must be stable: the row is memoized. */
+  onFixProvider?: (provider: string) => void;
   onContentGrow?: () => void;
   onAskAnswer?: (
     itemId: number,
@@ -186,6 +189,7 @@ export const TranscriptRow = memo(function TranscriptRow({
       item={item}
       errorActive={errorActive}
       errorModelPicker={errorModelPicker}
+      onFixProvider={onFixProvider}
       onContentGrow={onContentGrow}
       onAskAnswer={onAskAnswer}
       onAskType={onAskType}
@@ -206,6 +210,7 @@ function TranscriptRowBody({
   item,
   errorActive = false,
   errorModelPicker,
+  onFixProvider,
   onContentGrow,
   onAskAnswer,
   onAskType,
@@ -213,6 +218,7 @@ function TranscriptRowBody({
   item: Item;
   errorActive?: boolean;
   errorModelPicker?: React.ReactNode;
+  onFixProvider?: (provider: string) => void;
   onContentGrow?: () => void;
   /** Record answers for an `ask_user` band (App settles the tool call). */
   onAskAnswer?: (
@@ -352,6 +358,7 @@ function TranscriptRowBody({
           error={item}
           active={errorActive}
           modelPicker={errorModelPicker}
+          onFixProvider={onFixProvider}
           onContentGrow={onContentGrow}
         />
       );

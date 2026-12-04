@@ -7,6 +7,7 @@ import {
   isSignInEndReason,
   requestFailedWords,
   restartedWords,
+  sessionLostWords,
   startingWords,
   statusWords,
 } from "./sign-in-words";
@@ -100,6 +101,12 @@ describe("sign-in words", () => {
   it("names the host that restarted, and words a refused request", () => {
     expect(restartedWords("this Mac")).toBe(
       "The sign-in stopped because Kleio restarted on this Mac. Try again.",
+    );
+    expect(sessionLostWords("mac-mini")).toBe(
+      "The sign-in stopped because Kleio restarted on mac-mini. Quit Kleio and open it again, then sign in.",
+    );
+    expect(requestFailedWords("Error: unknown session", "mac-mini")).toBe(
+      "Kleio restarted on mac-mini. Quit Kleio and open it again, then sign in.",
     );
     expect(requestFailedWords(new Error("no login is awaiting a code"), "mac-mini")).toBe(
       ENDED_WORDS,

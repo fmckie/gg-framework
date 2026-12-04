@@ -376,6 +376,29 @@ describe("KleioHome", () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
+  it("with no model because a key was refused, Chat says whose and where to fix it", async () => {
+    vi.mocked(authStatusWithError).mockResolvedValue({
+      providers: [
+        { value: "openai", label: "OpenAI", connected: false },
+        {
+          value: "glm",
+          label: "Z.AI (GLM)",
+          apiKeyLabel: "Z.AI",
+          connected: false,
+          keyState: "refused",
+        },
+      ],
+      error: null,
+    } as never);
+    const p = renderHome();
+    const code = screen.getByRole("button", { name: /Code/ });
+    await waitFor(() => expect(code.getAttribute("aria-disabled")).toBe("true"));
+    fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+    expect(p.onChat).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith("Z.AI refused your key. Fix it in AI Providers.", "warning");
+    expect(p.onSettings.mock.calls).toEqual([["providers"]]);
+  });
+
   it("without any model, Chat and Code point to AI Providers instead", async () => {
     vi.mocked(authStatusWithError).mockResolvedValue({
       providers: [{ provider: "openai", connected: false }],

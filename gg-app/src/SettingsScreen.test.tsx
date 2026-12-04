@@ -62,17 +62,24 @@ vi.mock("./kleio/KleioPage", () => ({
   ),
 }));
 vi.mock("./kleio/AboutPage", () => ({ AboutPage: () => <p>about page</p> }));
+const providersPageProps = vi.hoisted(() => vi.fn());
 vi.mock("./kleio/ProvidersPage", async () => {
   const { SettingsHeaderStatus } = await import("./settings-header");
   return {
-    ProvidersPage: () => (
-      <>
-        <SettingsHeaderStatus>
-          <span>3 connected</span>
-        </SettingsHeaderStatus>
-        <p>providers page</p>
-      </>
-    ),
+    ProvidersPage: (props: { openProvider?: string; onProviderOpened?: () => void }) => {
+      providersPageProps(props.openProvider);
+      return (
+        <>
+          <SettingsHeaderStatus>
+            <span>3 connected</span>
+          </SettingsHeaderStatus>
+          <p>providers page</p>
+          {props.onProviderOpened && (
+            <button onClick={props.onProviderOpened}>window opened</button>
+          )}
+        </>
+      );
+    },
   };
 });
 vi.mock("./agent", () => ({
@@ -153,6 +160,19 @@ describe("SettingsScreen", () => {
       "true",
     );
     expect(screen.getByText("steroids page (connected)")).toBeTruthy();
+  });
+
+  it("has AI Providers open the asked-for provider's window once, not on every visit", async () => {
+    await renderScreen({ initialTab: "providers", openProvider: "glm" });
+    expect(providersPageProps).toHaveBeenLastCalledWith("glm");
+
+    // The page says it opened the window; from then on it is asked for nothing.
+    fireEvent.click(screen.getByRole("button", { name: "window opened" }));
+    expect(providersPageProps).toHaveBeenLastCalledWith(undefined);
+    fireEvent.click(screen.getByRole("tab", { name: "General" }));
+    fireEvent.click(screen.getByRole("tab", { name: "AI Providers" }));
+    expect(screen.getByText("providers page")).toBeTruthy();
+    expect(providersPageProps).toHaveBeenLastCalledWith(undefined);
   });
 
   it("shows a page's status in the header only while that page is open", async () => {

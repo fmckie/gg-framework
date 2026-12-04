@@ -10,11 +10,14 @@ export function ErrorNotice({
   error,
   active,
   modelPicker,
+  onFixProvider,
   onContentGrow,
 }: {
   error: ChatErrorData;
   active: boolean;
   modelPicker?: ReactNode;
+  /** Opens that provider's window in AI Providers, where a refused key is fixed. */
+  onFixProvider?: ((provider: string) => void) | undefined;
   onContentGrow?: (() => void) | undefined;
 }): React.ReactElement {
   const [expanded, setExpanded] = useState(false);
@@ -24,6 +27,8 @@ export function ErrorNotice({
   const copy = chatErrorCopy(error, active, now);
   const canChooseModel =
     active && !error.historical && error.reason != null && MODEL_REASONS.has(error.reason);
+  const fixProvider =
+    active && !error.historical && error.reason === "key_refused" ? error.provider : undefined;
 
   // Only the current plan-limit row owns a single deadline timer, never a polling loop.
   useEffect(() => {
@@ -51,6 +56,11 @@ export function ErrorNotice({
             <span>{copy.guidance}</span> {canChooseModel && modelPicker}
           </div>
         </div>
+        {fixProvider && onFixProvider && (
+          <button type="button" className="btn btn-sm" onClick={() => onFixProvider(fixProvider)}>
+            Fix in AI Providers
+          </button>
+        )}
         <button
           type="button"
           className="btn btn-sm btn-ghost"

@@ -1083,6 +1083,8 @@ export interface ApiKeyVariant {
   /** Display label, e.g. "Token Plan" or "API Credits". */
   label: string;
   baseUrl?: string;
+  /** Where this kind of key is made, when it has its own page. */
+  apiKeyUrl?: string;
 }
 
 /** What one auth method bills against and when to pick it. */
@@ -1105,6 +1107,8 @@ export interface AuthProvider {
   methods: AuthMethod[];
   apiKeyLabel?: string;
   apiKeyBaseUrl?: string;
+  /** The provider's own page where an API key is made (https). */
+  apiKeyUrl?: string;
   /** When set, the API-key flow must ask which variant before submitting. */
   apiKeyVariants?: ApiKeyVariant[];
   /** Live connection status from ~/.gg/auth.json. */
@@ -1129,8 +1133,14 @@ export interface AuthProvider {
   /**
    * Set when the provider's API key isn't a plain, confirmed one. `unchecked`:
    * saved without the provider confirming it, and not yet used for a reply.
+   * `refused`: the provider refused it mid-chat; the host set it aside and
+   * no longer uses it, but it is still on file.
    */
-  keyState?: "unchecked";
+  keyState?: "unchecked" | "refused";
+  /** When the set-aside key was refused (ms). */
+  keyRefusedAt?: number;
+  /** Which kind of key was refused, for a provider with more than one (Xiaomi). */
+  keyRefusedVariant?: string;
 }
 
 /**
@@ -1225,6 +1235,33 @@ export async function authOAuthCancel(provider: string): Promise<void> {
   } catch (e) {
     await logError(`agent_auth_oauth_cancel failed: ${String(e)}`);
   }
+}
+
+/**
+ * What the provider said about a set-aside key when asked again. Only
+ * `accepted` puts the key back in use. `no_check`: this provider has no free
+ * check. `missing`: no key is set aside any more.
+ */
+export type RefusedKeyRecheck = "accepted" | "refused" | "unknown" | "no_check" | "missing";
+
+/** Ask the provider again about the key it refused. Throws when the host can't be reached. */
+export async function authRecheckRefusedKey(
+  provider: string,
+  variant?: string,
+): Promise<RefusedKeyRecheck> {
+  await waitForReady();
+  const res = await invoke<{ result?: RefusedKeyRecheck }>("agent_auth_key_refused", {
+    action: "recheck",
+    provider,
+    variant,
+  });
+  return res.result ?? "unknown";
+}
+
+/** Delete the key the provider refused. Throws when the host can't be reached. */
+export async function authRemoveRefusedKey(provider: string, variant?: string): Promise<void> {
+  await waitForReady();
+  await invoke("agent_auth_key_refused", { action: "remove", provider, variant });
 }
 
 /** How the user answered an MCP server's request for input. */
@@ -2106,6 +2143,8 @@ export interface LocalEndpointRow {
 
 export interface LocalModelsState {
   endpoints: LocalEndpointRow[];
+  /** Whether the host found Ollama installed. Absent from an older host: unknown. */
+  ollama?: { installed: boolean };
 }
 
 /**
@@ -2115,7 +2154,12 @@ export interface LocalModelsState {
  */
 function unwrapLocalState(res: LocalModelsState & { error?: string }): LocalModelsState {
   if (res.error) throw new Error(res.error);
-  return { endpoints: res.endpoints ?? [] };
+  return {
+    endpoints: res.endpoints ?? [],
+    ...(typeof res.ollama?.installed === "boolean"
+      ? { ollama: { installed: res.ollama.installed } }
+      : {}),
+  };
 }
 
 /** Last scan's endpoints + models. Cheap — does not probe. */

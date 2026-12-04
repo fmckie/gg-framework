@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { LocalModelsState } from "./agent";
 import { LoginScreen } from "./LoginScreen";
 
 const native = vi.hoisted(() => ({
   authStatusWithError: vi.fn(async () => ({ providers: [], error: null })),
   subscribe: vi.fn(() => vi.fn()),
   getLocalModels: vi.fn(async () => ({ endpoints: [] })),
-  scanLocalModels: vi.fn(async () => ({ endpoints: [] })),
+  scanLocalModels: vi.fn(async (): Promise<LocalModelsState> => ({ endpoints: [] })),
   hfPullStatus: vi.fn(async () => null),
   hfSearch: vi.fn(async () => []),
   hfPull: vi.fn(),
@@ -35,6 +36,20 @@ it("loads local-model and download forms only after selection, without scanning 
   expect(document.activeElement).toBe(local);
   const hub = screen.getByRole("button", { name: /Hugging Face/i });
   hub.focus();
+  // The download form looks for Ollama when it opens; here it is running.
+  native.scanLocalModels.mockResolvedValueOnce({
+    endpoints: [
+      {
+        id: "ollama",
+        label: "Ollama",
+        baseUrl: "http://127.0.0.1:11434/v1",
+        kind: "ollama",
+        custom: false,
+        reachable: true,
+        models: [],
+      },
+    ],
+  });
   fireEvent.click(hub);
   await screen.findByRole("combobox", { name: "Search Hugging Face models" });
   // The dialog attaches its Escape listener in an effect that runs after the

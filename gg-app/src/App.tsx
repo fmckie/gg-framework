@@ -507,6 +507,17 @@ function App(): React.ReactElement {
   // Every window starts from the mode-neutral home screen before choosing Code or Chat.
   const [entryView, setEntryView] = useState<EntryView>(initialEntryView(isSecondaryWindow));
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("general");
+  // The provider whose window AI Providers opens on (a chat's "Fix in AI Providers").
+  const [settingsProvider, setSettingsProvider] = useState<string | null>(null);
+  // Stable: it is handed to memoized transcript rows.
+  const fixInProviders = useCallback((provider: string): void => {
+    withViewTransition(() => {
+      setSettingsProvider(provider);
+      setSettingsTab("providers");
+      setNeedsProject(true);
+      setEntryView("settings");
+    });
+  }, []);
   // The view as of the last render, so boot-time code can tell whether
   // something (a notification tap, a tray intent) already moved off Home.
   const entryViewRef = useRef(entryView);
@@ -2671,6 +2682,7 @@ function App(): React.ReactElement {
             onBlobs={() => withViewTransition(() => setEntryView("kleio"))}
             onSettings={(tab) =>
               withViewTransition(() => {
+                setSettingsProvider(null);
                 setSettingsTab(tab ?? "general");
                 setEntryView("settings");
               })
@@ -2685,6 +2697,7 @@ function App(): React.ReactElement {
         ) : entryView === "settings" ? (
           <SettingsScreen
             initialTab={settingsTab}
+            {...(settingsProvider ? { openProvider: settingsProvider } : {})}
             onIntroduce={introduceYourself}
             onClose={() =>
               withViewTransition(() => {
@@ -3210,6 +3223,7 @@ function App(): React.ReactElement {
                                   />
                                 ) : undefined
                               }
+                              onFixProvider={fixInProviders}
                               onContentGrow={maybeScrollToBottom}
                               onAskAnswer={answerAsk}
                               onAskType={typeAskInstead}
