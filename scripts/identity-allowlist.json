@@ -179,7 +179,7 @@
         "flags": "giu"
       },
       "expectedOccurrences": {
-        "tracked": 1448,
+        "tracked": 1449,
         "packed": 0
       },
       "bucket": "compatibility",
@@ -260,7 +260,7 @@
         "literal": "ggcoder"
       },
       "expectedOccurrences": {
-        "tracked": 1598,
+        "tracked": 1603,
         "packed": 0
       },
       "bucket": "compatibility",
@@ -1293,6 +1293,26 @@
       "owner": "Dependency owners",
       "reason": "The operator guide names exact active packages that have no owned replacement publication.",
       "removeWhen": "Each owned replacement package is published and adopted through clean-consumer gates."
+    },
+    {
+      "id": "pending-changeset-upstream-package-coordinates",
+      "path": ".changeset/*.md",
+      "scope": "content",
+      "targets": [
+        "tracked"
+      ],
+      "match": {
+        "regex": "@kenkaiiii/(?:gg-pixel|gg-editor(?:-premiere-panel)?|gg-voice)",
+        "flags": "gu"
+      },
+      "expectedOccurrences": {
+        "tracked": 1,
+        "packed": 0
+      },
+      "bucket": "compatibility",
+      "owner": "Dependency owners",
+      "reason": "A pending changeset must name the package it bumps, and these packages still publish under their upstream coordinates.",
+      "removeWhen": "The changeset is consumed by a release, or the package is published under an owned @kleio name."
     },
     {
       "id": "operator-guide-legacy-command-aliases",
