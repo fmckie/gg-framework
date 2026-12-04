@@ -44,10 +44,12 @@ async function probeRegion(
     } catch {
       return "inconclusive";
     }
-    if (res.status === 401 || res.status === 403) {
+    if (res.status === 401) {
       sawRejection = true;
       continue;
     }
+    // Forbidden says the request was blocked, not that the key is unknown.
+    if (res.status === 403) continue;
     if (!res.ok) return "inconclusive";
     let code: unknown;
     try {
@@ -76,11 +78,24 @@ export async function detectMiniMaxBaseUrl(
   apiKey: string,
   options: { fetch?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<string | undefined> {
+  return (await probeMiniMaxKey(apiKey, options)).baseUrl;
+}
+
+/**
+ * Whether MiniMax knows `apiKey`, asked of both regions for free. `refused`
+ * only when both regions say so; `unknown` when either gave no clear answer
+ * (offline, or a pay-as-you-go key, whose balance endpoint can't tell).
+ */
+export async function probeMiniMaxKey(
+  apiKey: string,
+  options: { fetch?: typeof fetch; timeoutMs?: number } = {},
+): Promise<{ verdict: "accepted" | "refused" | "unknown"; baseUrl?: string }> {
   const fetchImpl = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 5000;
   const results = await Promise.all(
     REGION_HOSTS.map((r) => probeRegion(r.host, apiKey, fetchImpl, timeoutMs)),
   );
   const index = results.indexOf("authorized");
-  return index === -1 ? undefined : REGION_HOSTS[index]!.baseUrl;
+  if (index !== -1) return { verdict: "accepted", baseUrl: REGION_HOSTS[index]!.baseUrl };
+  return { verdict: results.every((r) => r === "unauthorized") ? "refused" : "unknown" };
 }

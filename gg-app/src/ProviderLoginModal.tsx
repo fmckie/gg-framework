@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { theme } from "./theme";
 import { Modal } from "./Modal";
 import { Badge } from "./Badge";
@@ -7,15 +7,63 @@ import {
   authApiKey,
   authOAuthStart,
   authOAuthCode,
+  authOAuthCancel,
   authLogout,
+  authRecheckRefusedKey,
+  authRemoveRefusedKey,
+  authStatusWithError,
   subscribe,
   type AuthProvider,
   type AuthMethod,
   type SidecarEvent,
 } from "./agent";
+import { THIS_MAC } from "./kleio/host-name";
+import { keyNotChecked } from "./provider-state";
+import {
+  codePrompt as codePromptWords,
+  endedWords,
+  isSessionLost,
+  isSignInEndReason,
+  requestFailedWords,
+  restartedWords,
+  sessionLostWords,
+  startingWords,
+  statusWords,
+  type CodePrompt,
+} from "./sign-in-words";
+
+/** How often a waiting sign-in asks the host whether it still has it. */
+const SIGN_IN_WATCH_MS = 5_000;
+/** How long a sign-in the host no longer lists gets for its own ending to arrive. */
+const SIGN_IN_GONE_GRACE_MS = 1_500;
 
 function defaultVariantKey(provider: AuthProvider): string | undefined {
   return provider.apiKeyVariants?.[0]?.key;
+}
+
+/**
+ * The page where this provider's key is made, for the kind of key chosen.
+ * Only ever an https address: it is opened in the browser as it is.
+ */
+function keyPageUrl(provider: AuthProvider, variantKey: string | undefined): string | undefined {
+  const url =
+    provider.apiKeyVariants?.find((v) => v.key === variantKey)?.apiKeyUrl ?? provider.apiKeyUrl;
+  return url?.startsWith("https://") ? url : undefined;
+}
+
+/** "3 December": the day a key was refused. Empty when the host didn't say. */
+function refusedDay(epochMs: number | undefined): string {
+  if (!epochMs) return "";
+  return new Date(epochMs).toLocaleDateString(undefined, { day: "numeric", month: "long" });
+}
+
+/** Why a request about a set-aside key never got an answer from the host. */
+function keyRequestFailedWords(error: unknown, hostLabel: string): string {
+  const text = (error instanceof Error ? error.message : String(error)).replace(/^Error:\s*/, "");
+  if (/not ready|still connecting/i.test(text)) {
+    return `Kleio is still connecting to ${hostLabel}. Try again in a moment.`;
+  }
+  return text || `Kleio couldn't reach ${hostLabel}. Try again.`;
 }
 
 /** "in 3h" / "in 12m" — how long OAuth stays sidelined, not an absolute stamp. */
@@ -32,6 +80,10 @@ interface Props {
   onChanged: () => void;
   /** Hugging Face only: opens the search-and-pull modal for local models. */
   onOpenHfPull?: () => void;
+  /** The host the sign-in runs on, as people know it ("this Mac", "mac-mini"). */
+  hostLabel?: string;
+  /** Open on this method instead of the comparison, for a provider with two. */
+  initialMethod?: AuthMethod;
 }
 
 /**
@@ -45,39 +97,77 @@ export function ProviderLoginModal({
   onClose,
   onChanged,
   onOpenHfPull,
+  hostLabel = "your host",
+  initialMethod,
 }: Props): React.ReactElement {
   const single = provider.methods.length === 1 ? provider.methods[0] : null;
-  const [method, setMethod] = useState<AuthMethod | null>(single);
-  const [apiKey, setApiKey] = useState("");
-  const [variantKey, setVariantKey] = useState<string | undefined>(() =>
-    defaultVariantKey(provider),
+  const [method, setMethod] = useState<AuthMethod | null>(
+    single ?? (initialMethod && provider.methods.includes(initialMethod) ? initialMethod : null),
   );
+  const [apiKey, setApiKey] = useState("");
+  const [variantKey, setVariantKey] = useState<string | undefined>(
+    // A refused key is replaced by one of the same kind unless the user picks another.
+    () => provider.keyRefusedVariant ?? defaultVariantKey(provider),
+  );
+  const keyField = useRef<HTMLInputElement>(null);
+  // Which of the refused key's actions is running, for its button's words.
+  const [fixing, setFixing] = useState<"recheck" | "remove" | null>(null);
   const [code, setCode] = useState("");
   const [needCode, setNeedCode] = useState(false);
-  const [codePrompt, setCodePrompt] = useState("");
+  const [codePrompt, setCodePrompt] = useState<CodePrompt | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The host restarted and forgot this window: Try again can't work until Kleio reopens.
+  const [mustReopen, setMustReopen] = useState(false);
   const [busy, setBusy] = useState(false);
+  // A sign-in the host is running for this window. A ref as well as state: the
+  // cleanup that cancels it runs after the last render, and must see the truth.
+  const [waiting, setWaiting] = useState(false);
+  const waitingRef = useRef(false);
+  const onThisMac = hostLabel === THIS_MAC;
+
+  const setSignInWaiting = useCallback((value: boolean): void => {
+    waitingRef.current = value;
+    setWaiting(value);
+  }, []);
+
+  /** The sign-in is over without connecting: back to where Continue can be pressed. */
+  const endSignIn = useCallback(
+    (why: string | null): void => {
+      setSignInWaiting(false);
+      setBusy(false);
+      setNeedCode(false);
+      setStatus(null);
+      setError(why);
+    },
+    [setSignInWaiting],
+  );
 
   // Listen for OAuth progress events while this modal is open.
   useEffect(() => {
     const unsub = subscribe((e: SidecarEvent) => {
       const d = e.data as Record<string, unknown>;
+      // Hosts that name the provider let a stale sign-in's event be told apart.
+      const forOther = d.provider !== undefined && d.provider !== provider.value;
       switch (e.type) {
         case "auth_url":
-          setStatus("Opening your browser to continue…");
+          if (forOther || !waitingRef.current) break;
+          setStatus(startingWords(provider));
           void openUrl(String(d.url ?? ""));
           break;
         case "auth_status":
-          setStatus(String(d.message ?? ""));
+          if (forOther || !waitingRef.current) break;
+          setStatus(statusWords(provider, String(d.message ?? "")));
           break;
         case "auth_need_code":
+          if (forOther || !waitingRef.current) break;
           setNeedCode(true);
-          setCodePrompt(String(d.message ?? "Paste the code from the browser:"));
+          setCodePrompt(codePromptWords(provider, String(d.message ?? ""), onThisMac));
           setStatus(null);
           break;
         case "auth_done":
           if (d.provider === provider.value) {
+            setSignInWaiting(false);
             setBusy(false);
             onChanged();
             onClose();
@@ -85,16 +175,71 @@ export function ProviderLoginModal({
           break;
         case "auth_error":
           if (d.provider === provider.value) {
-            setBusy(false);
-            setNeedCode(false);
-            setError(String(d.message ?? "Login failed"));
-            setStatus(null);
+            const reason = isSignInEndReason(d.reason) ? d.reason : "failed";
+            endSignIn(endedWords(reason, String(d.message ?? "")));
           }
           break;
       }
     });
     return () => unsub();
-  }, [provider.value, onChanged, onClose]);
+  }, [provider, onThisMac, onChanged, onClose, endSignIn, setSignInWaiting]);
+
+  // Cancel, the ×, Escape, the backdrop and leaving the page all end here: a
+  // sign-in nobody is watching must not hold the host's sign-in (or OpenAI's
+  // port) against the next one.
+  useEffect(() => {
+    const providerId = provider.value;
+    return () => {
+      if (!waitingRef.current) return;
+      waitingRef.current = false;
+      void authOAuthCancel(providerId);
+    };
+  }, [provider.value]);
+
+  // The host keeps a sign-in in memory only, so a host that restarts forgets
+  // it and never says so. While waiting, ask now and then, and when the window
+  // is looked at again.
+  useEffect(() => {
+    if (!waiting) return;
+    let stopped = false;
+    let grace: number | undefined;
+    const check = async (): Promise<void> => {
+      const result = await authStatusWithError();
+      // No answer (the host may be mid-restart) or an older host: keep waiting.
+      if (stopped || !waitingRef.current) return;
+      if (result.error && isSessionLost(result.error)) {
+        setMustReopen(true);
+        endSignIn(sessionLostWords(hostLabel));
+        return;
+      }
+      if (result.error || result.signIn === undefined) return;
+      if (result.signIn === provider.value) return;
+      if (
+        result.providers.find((p) => p.value === provider.value)?.connectedMethods.includes("oauth")
+      ) {
+        // It finished and the news was lost on the way.
+        setSignInWaiting(false);
+        setBusy(false);
+        onChanged();
+        onClose();
+        return;
+      }
+      // Its own ending (a timeout, another window) may be a moment behind.
+      if (grace !== undefined) return;
+      grace = window.setTimeout(() => {
+        if (!stopped && waitingRef.current) endSignIn(restartedWords(hostLabel));
+      }, SIGN_IN_GONE_GRACE_MS);
+    };
+    const timer = window.setInterval(() => void check(), SIGN_IN_WATCH_MS);
+    const onFocus = (): void => void check();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      if (grace !== undefined) window.clearTimeout(grace);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [waiting, provider.value, hostLabel, onChanged, onClose, endSignIn, setSignInWaiting]);
 
   async function submitApiKey(): Promise<void> {
     if (!apiKey.trim() || busy) return;
@@ -110,28 +255,95 @@ export function ProviderLoginModal({
     }
   }
 
+  // The provider refused the key mid-chat and the host set it aside. Ask again:
+  // only a yes puts it back in use.
+  async function recheckKey(): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    setFixing("recheck");
+    setError(null);
+    const name = provider.apiKeyLabel ?? provider.label;
+    try {
+      const result = await authRecheckRefusedKey(provider.value, provider.keyRefusedVariant);
+      if (result === "accepted") {
+        onChanged();
+        onClose();
+        return;
+      }
+      if (result === "missing") onChanged();
+      setError(
+        result === "refused"
+          ? `${name} still refuses this key. Replace it, or remove it.`
+          : result === "no_check"
+            ? `${name} has no way to check a key without using it. Replace it, or remove it.`
+            : result === "missing"
+              ? "That key is no longer on file."
+              : `Couldn't reach ${name} to check the key. Try again in a moment.`,
+      );
+    } catch (e) {
+      setError(keyRequestFailedWords(e, hostLabel));
+    }
+    setBusy(false);
+    setFixing(null);
+  }
+
+  async function removeKey(): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    setFixing("remove");
+    setError(null);
+    try {
+      await authRemoveRefusedKey(provider.value, provider.keyRefusedVariant);
+      onChanged();
+      onClose();
+    } catch (e) {
+      setError(keyRequestFailedWords(e, hostLabel));
+      setBusy(false);
+      setFixing(null);
+    }
+  }
+
+  function replaceKey(): void {
+    setError(null);
+    setMethod("apikey");
+    // The field may only exist after this render.
+    window.setTimeout(() => keyField.current?.focus(), 0);
+  }
+
   async function startOAuth(): Promise<void> {
     if (busy) return;
     setBusy(true);
     setError(null);
-    setStatus("Starting login…");
+    setCode("");
+    setStatus(startingWords(provider));
+    // Before the request: the host's first events can beat its answer back.
+    setSignInWaiting(true);
     try {
       await authOAuthStart(provider.value);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setBusy(false);
+      if (isSessionLost(e)) setMustReopen(true);
+      endSignIn(requestFailedWords(e, hostLabel));
     }
   }
 
   async function submitCode(): Promise<void> {
     if (!code.trim()) return;
-    setStatus("Verifying…");
+    setStatus("Checking…");
     setNeedCode(false);
     try {
       await authOAuthCode(code.trim());
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      endSignIn(requestFailedWords(e, hostLabel));
     }
+  }
+
+  /** Close the window, stopping a sign-in that is still waiting. */
+  function close(): void {
+    if (waitingRef.current) {
+      waitingRef.current = false;
+      void authOAuthCancel(provider.value);
+    }
+    onClose();
   }
 
   // `method` omitted disconnects the provider entirely; passing one drops just
@@ -153,10 +365,42 @@ export function ProviderLoginModal({
   const apiKeyLabel = provider.apiKeyLabel ?? provider.label;
   const connectedMethods = provider.connectedMethods ?? [];
   const guidance = provider.methodGuidance ?? [];
+  const refused = provider.keyState === "refused";
+  const keyPage = keyPageUrl(provider, variantKey);
+  const refusedOn = refusedDay(provider.keyRefusedAt);
 
   return (
-    <Modal title={`Connect ${provider.label}`} onClose={onClose}>
+    <Modal title={`Connect ${provider.label}`} onClose={close}>
       <div className="login-modal-desc">{provider.description}</div>
+
+      {/* A key the provider refused in a chat. It was set aside, not deleted: a
+          refusal doesn't prove a key is dead, and most providers show one once. */}
+      {refused && (
+        <div className="login-method-card" role="group" aria-label="Refused API key">
+          <div className="login-method-card-line" style={{ color: theme.warning }}>
+            {`${apiKeyLabel} refused this key${refusedOn ? ` on ${refusedOn}` : ""}.`}
+          </div>
+          <div className="login-method-card-line">
+            Kleio stopped using it and kept it, so you can check it again.
+          </div>
+          <div className="login-method-card-actions">
+            <button className="modal-btn primary" disabled={busy} onClick={() => void recheckKey()}>
+              {fixing === "recheck" ? "Checking the key…" : "Check again"}
+            </button>
+            <button className="modal-btn" disabled={busy} onClick={replaceKey}>
+              Replace key
+            </button>
+            <button
+              className="modal-btn"
+              style={{ color: theme.error }}
+              disabled={busy}
+              onClick={() => void removeKey()}
+            >
+              {fixing === "remove" ? "Removing…" : "Remove key"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Method picker — only when the provider supports both. Each option spells
           out what it bills against and when to pick it, because the choice is not
@@ -228,6 +472,11 @@ export function ProviderLoginModal({
       {/* API key entry. */}
       {method === "apikey" && (
         <>
+          {keyNotChecked(provider) && (
+            <div className="login-method-note">
+              {`${apiKeyLabel} couldn't be asked about the key on file, so it was saved as it is. The first chat that gets a reply confirms it.`}
+            </div>
+          )}
           {provider.apiKeyVariants && provider.apiKeyVariants.length > 1 && (
             <>
               <div className="modal-label" style={{ color: theme.textMuted }}>
@@ -250,6 +499,7 @@ export function ProviderLoginModal({
             {apiKeyLabel} API key
           </div>
           <input
+            ref={keyField}
             className="modal-input"
             style={{ color: theme.text, background: theme.inputBackground }}
             value={apiKey}
@@ -261,27 +511,47 @@ export function ProviderLoginModal({
               if (e.key === "Enter") void submitApiKey();
             }}
           />
+          {keyPage && (
+            <div className="login-method-note">
+              <button
+                type="button"
+                className="link-btn"
+                style={{
+                  color: theme.accent,
+                  padding: 0,
+                  font: "inherit",
+                  border: "none",
+                  background: "none",
+                  cursor: "pointer",
+                  textDecoration: "underline",
+                }}
+                onClick={() => void openUrl(keyPage)}
+              >
+                {`Get a key from ${apiKeyLabel}`}
+              </button>
+            </div>
+          )}
         </>
       )}
 
       {/* OAuth flow. */}
       {method === "oauth" && (
         <>
-          {!busy && !status && (
+          {!busy && !status && !error && (
             <div className="login-modal-desc">
-              You'll be sent to {provider.label} in your browser to authorize access.
+              Your browser opens at {provider.label} so you can sign in.
             </div>
           )}
-          {needCode && (
+          {needCode && codePrompt && (
             <>
               <div className="modal-label" style={{ color: theme.textMuted }}>
-                {codePrompt}
+                {codePrompt.label}
               </div>
               <input
                 className="modal-input"
                 style={{ color: theme.text, background: theme.inputBackground }}
                 value={code}
-                placeholder="Paste the code"
+                placeholder={codePrompt.placeholder}
                 autoFocus
                 onChange={(e) => setCode(e.target.value)}
                 onKeyDown={(e) => {
@@ -350,8 +620,8 @@ export function ProviderLoginModal({
           </button>
         )}
         {/* modal-btn-close: it does what the head's × does (kleio-phone.css). */}
-        <button className="modal-btn modal-btn-close" onClick={onClose}>
-          {needCode || busy ? "Cancel" : "Close"}
+        <button className="modal-btn modal-btn-close" onClick={close}>
+          {needCode || (busy && !fixing) ? "Cancel" : "Close"}
         </button>
         {method === "apikey" && (
           <button
@@ -359,7 +629,7 @@ export function ProviderLoginModal({
             disabled={!apiKey.trim() || busy}
             onClick={() => void submitApiKey()}
           >
-            {busy ? "Connecting…" : "Connect"}
+            {busy && !fixing ? "Checking the key…" : "Connect"}
           </button>
         )}
         {method === "oauth" && needCode && (
@@ -371,9 +641,9 @@ export function ProviderLoginModal({
             Submit
           </button>
         )}
-        {method === "oauth" && !needCode && (
+        {method === "oauth" && !needCode && !mustReopen && (
           <button className="modal-btn primary" disabled={busy} onClick={() => void startOAuth()}>
-            {busy ? "Waiting…" : "Continue"}
+            {busy ? "Waiting…" : error ? "Try again" : "Continue"}
           </button>
         )}
       </div>

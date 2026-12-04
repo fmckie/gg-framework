@@ -234,7 +234,83 @@ export function parseOllamaPullLine(line: string): PullProgress | null {
  * a manifest-realm bug pulling `hf.co/…` and gated/auth-required repos need a
  * token — everything else is passed through with context.
  */
+/** Said before a download starts, and when one dies, because Ollama's server isn't up. */
+export const OLLAMA_NOT_RUNNING = "Ollama isn't running on this host. Open Ollama, then try again.";
+export const OLLAMA_NOT_FOUND =
+  "Kleio couldn't find Ollama on this host. Download it from ollama.com/download, open it, then try again.";
+
+/**
+ * Where the `ollama` command finds its server: `OLLAMA_HOST` when set (a bare
+ * host, `host:port` or a URL), else the default local address.
+ */
+export function ollamaServerUrl(env: Record<string, string | undefined> = process.env): string {
+  const fallback = "http://127.0.0.1:11434";
+  const raw = env.OLLAMA_HOST?.trim();
+  if (!raw) return fallback;
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return fallback;
+    // A server told to listen everywhere is asked on this machine.
+    const host = url.hostname === "0.0.0.0" || url.hostname === "" ? "127.0.0.1" : url.hostname;
+    const port = url.port || (url.protocol === "https:" ? "443" : "11434");
+    return `${url.protocol}//${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Whether Ollama's server answers at all. Never throws. */
+export async function ollamaAnswers(
+  options: {
+    env?: Record<string, string | undefined>;
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+  } = {},
+): Promise<boolean> {
+  try {
+    const res = await (options.fetch ?? fetch)(`${ollamaServerUrl(options.env)}/api/version`, {
+      signal: AbortSignal.timeout(options.timeoutMs ?? 1500),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether Ollama has `model` in its library. False when it can't be asked. Never throws. */
+export async function ollamaHasModel(
+  model: string,
+  options: {
+    env?: Record<string, string | undefined>;
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+  } = {},
+): Promise<boolean> {
+  try {
+    const res = await (options.fetch ?? fetch)(`${ollamaServerUrl(options.env)}/api/show`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model }),
+      signal: AbortSignal.timeout(options.timeoutMs ?? 5000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export const PULL_UNFINISHED = "The download stopped before it finished. Try again.";
+
 export function explainPullFailure(stderrTail: string): string {
+  // What the `ollama` command prints when its server isn't up (before, or
+  // partway through, a pull): never a Hugging Face problem.
+  if (
+    /server not responding|could not find ollama app|could not connect to ollama|connection refused/i.test(
+      stderrTail,
+    )
+  ) {
+    return OLLAMA_NOT_RUNNING;
+  }
   if (stderrTail.includes("realm host")) {
     return "This Ollama version can't pull from Hugging Face (a 0.32 manifest bug). Upgrade Ollama, then try again.";
   }

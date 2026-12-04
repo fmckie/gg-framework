@@ -60,7 +60,12 @@ export function KleioSettingsPage({
   onIntroduce,
   steroids,
   onSteroids,
+  openProvider,
+  onProviderOpened,
 }: {
+  /** AI Providers opens this provider's window once it has the list. */
+  openProvider?: string;
+  onProviderOpened?: () => void;
   tab: Exclude<SettingsTabId, "connection" | "apps">;
   onOpenTab: (tab: SettingsTabId) => void;
   /** Starts the Introduce-yourself chat. */
@@ -70,7 +75,14 @@ export function KleioSettingsPage({
   onSteroids: (status: SteroidsStatus) => void;
 }): React.ReactElement {
   if (tab === "general") return <GeneralPage onSaved={folderSaved} />;
-  if (tab === "providers") return <ProvidersPage />;
+  if (tab === "providers") {
+    return (
+      <ProvidersPage
+        {...(openProvider ? { openProvider } : {})}
+        {...(onProviderOpened ? { onProviderOpened } : {})}
+      />
+    );
+  }
   if (tab === "mcp") return <ToolsPage />;
   if (tab === "steroids") return <SteroidsPage status={steroids} onStatus={onSteroids} />;
   if (tab === "about") return <AboutPage />;

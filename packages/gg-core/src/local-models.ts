@@ -14,6 +14,9 @@
  * Probing never throws: an unreachable server is a normal state (the user just
  * doesn't have it running), not an error to surface.
  */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { LOCAL_NO_API_KEY, localBearerKey } from "@kleio/ai";
 import type { ModelInfo } from "./model-registry.js";
 import { log } from "./logger.js";
@@ -69,6 +72,42 @@ export interface LocalEndpointProbe {
 export const DEFAULT_LOCAL_ENDPOINTS: readonly LocalEndpoint[] = [
   { id: "ollama", label: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", kind: "ollama" },
 ];
+
+/** Where to look for Ollama. Everything defaults to this machine. */
+export interface OllamaLookup {
+  env?: Record<string, string | undefined>;
+  platform?: NodeJS.Platform;
+  home?: string;
+  exists?: (file: string) => boolean;
+}
+
+/**
+ * Whether Ollama looks installed on this machine: its command on PATH, or its
+ * app where the installer puts it. Says nothing about whether it is running.
+ * `false` means "couldn't find it", not "isn't there": a copy somewhere PATH
+ * doesn't reach is missed, and a running server is still found by the scan.
+ */
+export function ollamaInstalled(look: OllamaLookup = {}): boolean {
+  const env = look.env ?? process.env;
+  const platform = look.platform ?? process.platform;
+  const home = look.home ?? os.homedir();
+  const exists = look.exists ?? ((file: string): boolean => fs.existsSync(file));
+  const windows = platform === "win32";
+  const join = windows ? path.win32.join : path.posix.join;
+
+  const command = windows ? "ollama.exe" : "ollama";
+  const searchPath = (windows ? (env.Path ?? env.PATH) : env.PATH) ?? "";
+  for (const dir of searchPath.split(windows ? ";" : ":")) {
+    if (dir && exists(join(dir, command))) return true;
+  }
+  if (platform === "darwin") {
+    return exists("/Applications/Ollama.app") || exists(join(home, "Applications", "Ollama.app"));
+  }
+  if (windows && env.LOCALAPPDATA) {
+    return exists(join(env.LOCALAPPDATA, "Programs", "Ollama"));
+  }
+  return false;
+}
 
 /**
  * Context window assumed when a server tells us nothing. Deliberately

@@ -1,5 +1,6 @@
 import http from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LoginCancelledError } from "./cancel.js";
 import { loginGemini, refreshGeminiToken } from "./gemini.js";
 
 const PREFERRED_CLIENT_ID_ENV = "KLEIO_CODER_GEMINI_OAUTH_CLIENT_ID";
@@ -100,6 +101,37 @@ describe("Gemini OAuth", () => {
     restoreEnvironmentVariable(PREFERRED_CLIENT_SECRET_ENV, originalPreferredGeminiClientSecret);
     restoreEnvironmentVariable(LEGACY_CLIENT_SECRET_ENV, originalLegacyGeminiClientSecret);
     vi.restoreAllMocks();
+  });
+
+  it("stops waiting for the browser when the signal aborts, without a paste prompt", async () => {
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock;
+    const controller = new AbortController();
+    const onOpenUrl = vi.fn();
+    const onPromptCode = vi.fn(async () => "");
+
+    const login = loginGemini({
+      onOpenUrl,
+      onStatus: () => undefined,
+      onPromptCode,
+      signal: controller.signal,
+    });
+    // The loopback listener is up once the browser has been asked to open.
+    await vi.waitFor(() => expect(onOpenUrl).toHaveBeenCalled());
+    const redirect = new URL(String(onOpenUrl.mock.calls[0]?.[0])).searchParams.get("redirect_uri");
+    controller.abort();
+
+    await expect(login).rejects.toBeInstanceOf(LoginCancelledError);
+    // Cancel is the end: it must not fall back to "paste the callback URL".
+    expect(onPromptCode).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    // The loopback port it held is free again.
+    const port = Number(new URL(String(redirect)).port);
+    await new Promise<void>((resolve, reject) => {
+      const probe = http.createServer();
+      probe.once("error", reject);
+      probe.listen(port, "127.0.0.1", () => probe.close(() => resolve()));
+    });
   });
 
   it("prefers Kleio OAuth client variables over legacy aliases", async () => {

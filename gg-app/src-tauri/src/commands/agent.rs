@@ -504,6 +504,53 @@ pub(crate) async fn agent_auth_oauth_code(
     sidecar_json(res).await
 }
 
+/// Proxy: stop this window's sign-in. Naming the provider keeps a late cancel
+/// for an older sign-in from stopping the newer one that replaced it.
+#[tauri::command]
+pub(crate) async fn agent_auth_oauth_cancel(
+    webview: WebviewWindow,
+    client: State<'_, reqwest::Client>,
+    provider: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let port = port_for(&webview).ok_or("daemon not ready")?;
+    let gg_sid = session_for(&webview).ok_or("session not ready")?;
+    let res = client
+        .post(format!("{}/auth/oauth/cancel", sidecar_base(port)))
+        .header("x-gg-session", &gg_sid)
+        .json(&serde_json::json!({ "provider": provider }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    sidecar_json(res).await
+}
+
+/// Proxy: act on an API key the provider refused and the host set aside.
+/// `action` is `recheck` (ask the provider again) or `remove` (delete it).
+#[tauri::command]
+pub(crate) async fn agent_auth_key_refused(
+    webview: WebviewWindow,
+    client: State<'_, reqwest::Client>,
+    action: String,
+    provider: String,
+    variant: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let route = match action.as_str() {
+        "recheck" => "recheck",
+        "remove" => "remove",
+        _ => return Err("unknown action".into()),
+    };
+    let port = port_for(&webview).ok_or("daemon not ready")?;
+    let gg_sid = session_for(&webview).ok_or("session not ready")?;
+    let res = client
+        .post(format!("{}/auth/key/{route}", sidecar_base(port)))
+        .header("x-gg-session", &gg_sid)
+        .json(&serde_json::json!({ "provider": provider, "variant": variant }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    sidecar_json(res).await
+}
+
 /// Proxy: answer an MCP server's mid-tool-call request for user input.
 ///
 /// `action` is `accept` | `decline` | `cancel`; `content` carries the filled

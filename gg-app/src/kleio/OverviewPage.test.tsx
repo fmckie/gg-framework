@@ -375,7 +375,7 @@ describe("OverviewPage's first run", () => {
     const hero = screen.getByRole("region", { name: "Thinks with the models you choose" });
     expect(
       within(hero).getByText(
-        "Connect Anthropic, OpenAI or another provider, and Kleio can think alongside you.",
+        "Sign in to Claude or ChatGPT, or paste an API key. It takes a minute.",
       ),
     ).toBeTruthy();
     const cta = within(hero).getByRole("button", { name: "Connect a model" });
@@ -449,6 +449,27 @@ describe("OverviewPage's first run", () => {
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("2");
   });
 
+  it("counts a key nobody has confirmed as a model, and says it isn't checked yet", async () => {
+    vi.mocked(authStatusWithError).mockResolvedValue({
+      providers: [
+        provider(true),
+        {
+          value: "glm",
+          label: "Z.AI (GLM)",
+          description: "",
+          methods: ["apikey"],
+          connected: true,
+          connectedMethods: ["apikey"],
+          keyState: "unchecked",
+        },
+      ],
+      error: null,
+    });
+    await renderPage();
+    // Chat can use it, so Setup's step is met; the words claim no more than that.
+    expect(status("models")).toBe("Anthropic and Z.AI (GLM) (key not checked yet)");
+    expect(mark("models")).toBe("is-ok");
+  });
   it("counts a key the host set itself as done", async () => {
     vi.mocked(authStatusWithError).mockResolvedValue({ providers: [provider(true)], error: null });
     vi.mocked(getVoiceStatus).mockResolvedValue(voice(true));
@@ -749,6 +770,29 @@ describe("OverviewPage when something needs a look", () => {
     expect(status("tools")).toBe("airtable isn't working · notion needs signing in again");
     // A fault outranks a sign-in for the mark.
     expect(mark("tools")).toBe("is-fault");
+  });
+
+  it("says whose key was refused when that leaves no model", async () => {
+    vi.mocked(authStatusWithError).mockResolvedValue({
+      providers: [
+        provider(false),
+        {
+          value: "glm",
+          label: "Z.AI (GLM)",
+          apiKeyLabel: "Z.AI",
+          description: "",
+          methods: ["apikey"],
+          connected: false,
+          connectedMethods: [],
+          keyState: "refused",
+          keyRefusedAt: 1,
+        },
+      ],
+      error: null,
+    });
+    await renderPage();
+    expect(status("models")).toBe("Z.AI refused your key");
+    expect(mark("models")).toBe("is-fault");
   });
 
   it("names the apps that need signing in again", async () => {

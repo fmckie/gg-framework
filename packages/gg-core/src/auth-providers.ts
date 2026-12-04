@@ -27,6 +27,8 @@ export interface ApiKeyVariant {
   label: string;
   /** Base URL stored alongside this variant's credential. */
   baseUrl?: string;
+  /** Where this kind of key is made, when it differs from the provider's `apiKeyUrl`. */
+  apiKeyUrl?: string;
 }
 
 export interface AuthProviderMeta {
@@ -42,6 +44,11 @@ export interface AuthProviderMeta {
   apiKeyLabel?: string;
   /** Fixed base URL stored alongside an API key (e.g. Xiaomi's token plan). */
   apiKeyBaseUrl?: string;
+  /**
+   * The page on the provider's own site where a key is made, for the key
+   * form's "Get a key" link. Always https. Each was opened and confirmed.
+   */
+  apiKeyUrl?: string;
   /**
    * When a provider's API-key auth splits across multiple endpoints, the
    * choices to present (in order). The first variant is the default. Absent
@@ -126,6 +133,7 @@ const ALL_AUTH_PROVIDERS: AuthProviderMeta[] = [
     description: "Grok 4.7 · OAuth or API key",
     methods: ["oauth", "apikey"],
     apiKeyLabel: "xAI",
+    apiKeyUrl: "https://console.x.ai/team/default/api-keys",
     methodDetails: {
       oauth: {
         method: "oauth",
@@ -147,6 +155,7 @@ const ALL_AUTH_PROVIDERS: AuthProviderMeta[] = [
     description: "Kimi K3, K2.8 Preview (Kimi sign-in), K2.7 Code · OAuth or API key",
     methods: ["oauth", "apikey"],
     apiKeyLabel: "Moonshot",
+    apiKeyUrl: "https://platform.kimi.ai/console/api-keys",
     methodDetails: {
       oauth: {
         method: "oauth",
@@ -168,6 +177,7 @@ const ALL_AUTH_PROVIDERS: AuthProviderMeta[] = [
     description: "GLM-5.3, GLM-5.3-Flash",
     methods: ["apikey"],
     apiKeyLabel: "Z.AI",
+    apiKeyUrl: "https://z.ai/manage-apikey/apikey-list",
   },
   {
     value: "minimax",
@@ -175,6 +185,7 @@ const ALL_AUTH_PROVIDERS: AuthProviderMeta[] = [
     description: "MiniMax M3.1 Flash, M3",
     methods: ["apikey"],
     apiKeyLabel: "MiniMax",
+    apiKeyUrl: "https://platform.minimax.io/console/keys",
   },
   {
     value: "xiaomi",
@@ -183,17 +194,20 @@ const ALL_AUTH_PROVIDERS: AuthProviderMeta[] = [
       "MiMo-V2.6-Pro, MiMo-V2.6-Flash, MiMo-V2.6-Pro-UltraSpeed · Token Plan or API Credits",
     methods: ["apikey"],
     apiKeyLabel: "Xiaomi MiMo",
+    apiKeyUrl: "https://platform.xiaomimimo.com/console/plan-manage",
     apiKeyBaseUrl: "https://token-plan-sgp.xiaomimimo.com/v1",
     apiKeyVariants: [
       {
         key: "xiaomi",
         label: "Token Plan",
         baseUrl: "https://token-plan-sgp.xiaomimimo.com/v1",
+        apiKeyUrl: "https://platform.xiaomimimo.com/console/plan-manage",
       },
       {
         key: XIAOMI_CREDITS_KEY,
         label: "API Credits (required for UltraSpeed)",
         baseUrl: "https://api.xiaomimimo.com/v1",
+        apiKeyUrl: "https://platform.xiaomimimo.com/console/api-keys",
       },
     ],
   },
@@ -203,6 +217,7 @@ const ALL_AUTH_PROVIDERS: AuthProviderMeta[] = [
     description: "DeepSeek V4 Pro, V4.1 Flash",
     methods: ["apikey"],
     apiKeyLabel: "DeepSeek",
+    apiKeyUrl: "https://platform.deepseek.com/api_keys",
   },
   {
     value: "sakana",
@@ -210,6 +225,7 @@ const ALL_AUTH_PROVIDERS: AuthProviderMeta[] = [
     description: "Fugu, Fugu Max, Fugu Ultra",
     methods: ["apikey"],
     apiKeyLabel: "Sakana",
+    apiKeyUrl: "https://console.sakana.ai",
   },
   {
     value: "openrouter",
@@ -217,6 +233,7 @@ const ALL_AUTH_PROVIDERS: AuthProviderMeta[] = [
     description: "Qwen3.8 Max · multi-provider gateway",
     methods: ["apikey"],
     apiKeyLabel: "OpenRouter",
+    apiKeyUrl: "https://openrouter.ai/settings/keys",
   },
   {
     value: "huggingface",
@@ -224,6 +241,7 @@ const ALL_AUTH_PROVIDERS: AuthProviderMeta[] = [
     description: "Qwen3 Coder 480B, GPT-OSS 120B",
     methods: ["apikey"],
     apiKeyLabel: "Hugging Face",
+    apiKeyUrl: "https://huggingface.co/settings/tokens",
   },
 ];
 

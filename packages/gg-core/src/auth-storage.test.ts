@@ -760,22 +760,215 @@ describe("AuthStorage — xAI dual credential (Grok OAuth vs. API key)", () => {
   });
 });
 
-describe("AuthStorage — clearRejectedApiKey", () => {
-  it("drops a rejected provider key but keeps a local endpoint's key", async () => {
+describe("AuthStorage — a key saved without a check", () => {
+  it("keeps the mark on disk until the key serves a reply, then drops it once", async () => {
     const storage = await makeStorage();
-    await storage.setCredentials("glm", {
-      accessToken: "bad-key",
+    await storage.setCredentials("sakana", {
+      accessToken: "a-key",
       refreshToken: "",
       expiresAt: Date.now() + 60_000,
+      unchecked: true,
     });
+    const onDisk = async (): Promise<Record<string, Record<string, unknown>>> =>
+      JSON.parse(await fs.readFile(storage.path, "utf-8")) as Record<
+        string,
+        Record<string, unknown>
+      >;
+    expect((await onDisk()).sakana?.unchecked).toBe(true);
+    // Marked or not, the key is usable: it has to work once to be proved.
+    expect(await storage.hasProviderAuth("sakana")).toBe(true);
+    expect((await storage.resolveCredentials("sakana")).accessToken).toBe("a-key");
+
+    expect(await storage.confirmKeyWorks("sakana")).toBe(true);
+    expect(await onDisk()).toEqual({
+      sakana: expect.not.objectContaining({ unchecked: expect.anything() }),
+    });
+    expect((await onDisk()).sakana?.accessToken).toBe("a-key");
+    // Nothing left to clear: no second write.
+    const before = (await fs.stat(storage.path)).mtimeMs;
+    expect(await storage.confirmKeyWorks("sakana")).toBe(false);
+    expect(await storage.confirmKeyWorks("never-saved")).toBe(false);
+    expect((await fs.stat(storage.path)).mtimeMs).toBe(before);
+  });
+
+  it("clears a mark another window's storage wrote", async () => {
+    const storage = await makeStorage();
+    await storage.load();
+    const other = new AuthStorage(storage.path);
+    await other.setCredentials("sakana", {
+      accessToken: "a-key",
+      refreshToken: "",
+      expiresAt: Date.now() + 60_000,
+      unchecked: true,
+    });
+    expect(await storage.confirmKeyWorks("sakana")).toBe(true);
+    expect((await other.getCredentials("sakana"))?.unchecked).toBeUndefined();
+  });
+});
+
+describe("AuthStorage — a key the provider refused", () => {
+  const key = (accessToken: string, extra: Record<string, unknown> = {}) => ({
+    accessToken,
+    refreshToken: "",
+    expiresAt: Date.now() + 60_000,
+    ...extra,
+  });
+  const onDisk = async (storage: AuthStorage): Promise<Record<string, Record<string, unknown>>> =>
+    JSON.parse(await fs.readFile(storage.path, "utf-8")) as Record<string, Record<string, unknown>>;
+  const answering = (status: number): typeof fetch =>
+    vi.fn(async () => new Response("{}", { status })) as unknown as typeof fetch;
+
+  it("sets the key aside with the time and status, instead of deleting it", async () => {
+    const storage = await makeStorage();
+    await storage.setCredentials("glm", key("the-key", { unchecked: true, baseUrl: "https://x" }));
+    const before = Date.now();
+
+    expect(await storage.setAsideRejectedApiKey("glm", { status: 401 })).toBe(true);
+
+    const file = await onDisk(storage);
+    expect(Object.keys(file)).toEqual(["refused:glm"]);
+    // Still a whole credential with a string accessToken: `doctor` removes entries without one.
+    expect(file["refused:glm"]).toMatchObject({
+      accessToken: "the-key",
+      refreshToken: "",
+      baseUrl: "https://x",
+      refusedStatus: 401,
+    });
+    expect(file["refused:glm"]?.refusedAt).toBeGreaterThanOrEqual(before);
+    expect(file["refused:glm"]).not.toHaveProperty("unchecked");
+    expect(await storage.refusedKey("glm")).toEqual({
+      refusedAt: file["refused:glm"]?.refusedAt,
+      status: 401,
+    });
+  });
+
+  it("reads as signed out everywhere once the key is set aside", async () => {
+    const storage = await makeStorage();
+    await storage.setCredentials("glm", key("the-key"));
+    await storage.setCredentials("anthropic", oauthCreds("oauth"));
+    await storage.setAsideRejectedApiKey("glm", { status: 401 });
+
+    expect(await storage.listProviders()).toEqual(["anthropic"]);
+    expect(await storage.hasCredentials("glm")).toBe(false);
+    expect(await storage.hasProviderAuth("glm")).toBe(false);
+    expect(await storage.pickStorageKey(["glm"])).toBeUndefined();
+    await expect(storage.resolveCredentials("glm")).rejects.toBeInstanceOf(NotLoggedInError);
+    expect(await storage.refusedKey("anthropic")).toBeUndefined();
+  });
+
+  it("keeps a local endpoint's key in use, and has nothing to set aside twice", async () => {
+    const storage = await makeStorage();
+    await storage.setCredentials("glm", key("the-key"));
     await storage.setLocalEndpoint("custom-gw", "https://gw.example/v1", "sk-gateway");
 
-    expect(await storage.clearRejectedApiKey("glm")).toBe(true);
-    expect(await storage.clearRejectedApiKey("local:custom-gw")).toBe(false);
-
-    expect(await storage.hasCredentials("glm")).toBe(false);
+    expect(await storage.setAsideRejectedApiKey("local:custom-gw", { status: 401 })).toBe(false);
     expect((await storage.getCredentials("local:custom-gw"))?.accessToken).toBe("sk-gateway");
     expect(await storage.hasProviderAuth("local")).toBe(true);
+
+    expect(await storage.setAsideRejectedApiKey("glm")).toBe(true);
+    expect(await storage.setAsideRejectedApiKey("glm")).toBe(false);
+    expect(await storage.setAsideRejectedApiKey("refused:glm")).toBe(false);
+    expect(Object.keys(await onDisk(storage)).sort()).toEqual(["local:custom-gw", "refused:glm"]);
+  });
+
+  it("leaves alone a key another window replaced after the refusal", async () => {
+    const storage = await makeStorage();
+    await storage.setCredentials("glm", key("old-key"));
+    await new AuthStorage(storage.path).setCredentials("glm", key("new-key"));
+
+    expect(await storage.setAsideRejectedApiKey("glm", { rejectedToken: "old-key" })).toBe(false);
+    expect((await storage.getCredentials("glm"))?.accessToken).toBe("new-key");
+    expect(await storage.refusedKey("glm")).toBeUndefined();
+  });
+
+  it("puts the key back in use when the provider accepts it on a second ask", async () => {
+    const storage = await makeStorage();
+    await storage.setCredentials("glm", key("the-key", { baseUrl: "https://x" }));
+    await storage.setAsideRejectedApiKey("glm", { status: 401 });
+    const fetchFn = answering(200);
+
+    expect(await storage.recheckRefusedKey("glm", { fetch: fetchFn })).toBe("accepted");
+
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    const file = await onDisk(storage);
+    expect(Object.keys(file)).toEqual(["glm"]);
+    expect(file.glm).toEqual({
+      accessToken: "the-key",
+      refreshToken: "",
+      expiresAt: expect.any(Number),
+      baseUrl: "https://x",
+    });
+    expect((await storage.resolveCredentials("glm")).accessToken).toBe("the-key");
+  });
+
+  it("leaves the key set aside when the provider refuses again or can't be asked", async () => {
+    const storage = await makeStorage();
+    await storage.setCredentials("glm", key("the-key"));
+    await storage.setAsideRejectedApiKey("glm", { status: 401 });
+
+    expect(await storage.recheckRefusedKey("glm", { fetch: answering(401) })).toBe("refused");
+    expect(await storage.recheckRefusedKey("glm", { fetch: answering(503) })).toBe("unknown");
+    const offline = vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof fetch;
+    expect(await storage.recheckRefusedKey("glm", { fetch: offline })).toBe("unknown");
+
+    expect(Object.keys(await onDisk(storage))).toEqual(["refused:glm"]);
+    expect(await storage.hasProviderAuth("glm")).toBe(false);
+  });
+
+  it("can't ask a provider with no free check, and says so without a request", async () => {
+    const storage = await makeStorage();
+    await storage.setCredentials("sakana", key("the-key"));
+    await storage.setAsideRejectedApiKey("sakana", { status: 401 });
+    const fetchFn = answering(200);
+
+    expect(await storage.recheckRefusedKey("sakana", { fetch: fetchFn })).toBe("no_check");
+    expect(await storage.recheckRefusedKey("glm", { fetch: fetchFn })).toBe("missing");
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(Object.keys(await onDisk(storage))).toEqual(["refused:sakana"]);
+  });
+
+  it("never overwrites a key saved while the provider was being asked", async () => {
+    const storage = await makeStorage();
+    await storage.setCredentials("glm", key("old-key"));
+    await storage.setAsideRejectedApiKey("glm", { status: 401 });
+    const fetchFn = vi.fn(async () => {
+      await new AuthStorage(storage.path).setCredentials("glm", key("new-key"));
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+
+    expect(await storage.recheckRefusedKey("glm", { fetch: fetchFn })).toBe("missing");
+    expect(await onDisk(storage)).toEqual({
+      glm: expect.objectContaining({ accessToken: "new-key" }),
+    });
+  });
+
+  it("removes the set-aside key on Remove key, a new key, or disconnecting", async () => {
+    const storage = await makeStorage();
+    const setAside = async (): Promise<void> => {
+      await storage.setCredentials("glm", key("the-key"));
+      await storage.setAsideRejectedApiKey("glm", { status: 401 });
+    };
+
+    await setAside();
+    expect(await storage.removeRefusedKey("glm")).toBe(true);
+    expect(await storage.removeRefusedKey("glm")).toBe(false);
+    expect(await onDisk(storage)).toEqual({});
+
+    await setAside();
+    await storage.setCredentials("glm", key("replacement"));
+    expect(Object.keys(await onDisk(storage))).toEqual(["glm"]);
+    expect((await storage.getCredentials("glm"))?.accessToken).toBe("replacement");
+
+    await storage.clearCredentials("glm");
+    await setAside();
+    await storage.clearCredentials("glm");
+    expect(await onDisk(storage)).toEqual({});
+
+    await setAside();
+    await storage.clearAll();
+    expect(await onDisk(storage)).toEqual({});
   });
 });
 

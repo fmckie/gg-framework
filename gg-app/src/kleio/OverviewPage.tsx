@@ -56,6 +56,7 @@ import {
   stepLine,
   useOverviewMoments,
 } from "./OverviewMoments";
+import { keyNotChecked, refusedProvider } from "../provider-state";
 import { privateServers } from "./privateModels";
 import { leaveSettingsIntent } from "./settingsIntent";
 import { useKleioRemote } from "./useKleioRemote";
@@ -146,7 +147,7 @@ function couldnt(e: Error, oldStatuses: readonly number[] = [404]): RowState {
 /** The hero's one-line benefit and its action, for the next needed step. */
 const HERO: Partial<Record<RowId, { line: string; cta: string }>> = {
   models: {
-    line: "Connect Anthropic, OpenAI or another provider, and Kleio can think alongside you.",
+    line: "Sign in to Claude or ChatGPT, or paste an API key. It takes a minute.",
     cta: "Connect a model",
   },
   voice: {
@@ -251,7 +252,10 @@ export function OverviewPage({
   const signedIn =
     auth instanceof Error || auth === undefined
       ? []
-      : auth.providers.filter((p) => p.connected).map((p) => p.label);
+      : auth.providers
+          .filter((p) => p.connected)
+          // Usable, so the row is met; the words don't claim more than is known.
+          .map((p) => (keyNotChecked(p) ? `${p.label} (key not checked yet)` : p.label));
   const privateNames =
     local instanceof Error || local === undefined
       ? []
@@ -260,6 +264,8 @@ export function OverviewPage({
           .filter((s) => s.reachable && s.usableModels > 0)
           .map((s) => s.endpoint?.label ?? "");
   const models = [...signedIn, ...privateNames];
+  const lostKey =
+    auth instanceof Error || auth === undefined ? undefined : refusedProvider(auth.providers);
   const models_: Row = {
     id: "models",
     area: "Models",
@@ -274,7 +280,12 @@ export function OverviewPage({
           ? couldnt(auth, [])
           : auth.error
             ? { mark: "fault", status: "Couldn't read your AI providers" }
-            : { mark: "unset", status: "Needs an AI provider" }),
+            : lostKey
+              ? {
+                  mark: "fault",
+                  status: `${lostKey.apiKeyLabel ?? lostKey.label} refused your key`,
+                }
+              : { mark: "unset", status: "Needs an AI provider" }),
   };
 
   const voice_: Row = {

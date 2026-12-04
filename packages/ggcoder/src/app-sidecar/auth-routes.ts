@@ -1,4 +1,5 @@
 import { json, readBody } from "./http.js";
+import { log } from "../core/logger.js";
 import { AUTH_PROVIDERS, type AuthMethod } from "../core/auth-providers.js";
 import type { OAuthCredentials } from "../core/oauth/types.js";
 import { loginAnthropic } from "../core/oauth/anthropic.js";
@@ -6,10 +7,23 @@ import { loginOpenAI } from "../core/oauth/openai.js";
 import { loginGemini } from "../core/oauth/gemini.js";
 import { loginKimi } from "../core/oauth/kimi.js";
 import { loginXai } from "../core/oauth/xai.js";
-import { dualAuthProvider, GEMINI_API_KEY, XIAOMI_CREDITS_KEY } from "@kleio/core";
+import {
+  dualAuthProvider,
+  GEMINI_API_KEY,
+  throwIfCancelled,
+  XIAOMI_CREDITS_KEY,
+} from "@kleio/core";
 import type { ElicitResult } from "@modelcontextprotocol/client";
 import type { AskUserResult } from "../core/ask-user.js";
 import type { SessionRouteContext } from "./route-context.js";
+import {
+  createSignIn,
+  signInEnded,
+  signInLimitMs,
+  stopSignIn,
+  waitForHandover,
+  type SignIn,
+} from "./sign-in.js";
 import type http from "node:http";
 
 export function handleAuthRoutes(
@@ -56,12 +70,26 @@ export function handleAuthRoutes(
       const chosenVariant =
         meta.apiKeyVariants?.find((v) => v.key === variant) ?? meta.apiKeyVariants?.[0];
       const storageKey = chosenVariant?.key ?? provider;
-      const baseUrl = chosenVariant?.baseUrl ?? meta.apiKeyBaseUrl;
+      // Ask the provider before saving. A key it refuses is not saved at all:
+      // it could only fail later, in the middle of a chat. A key it couldn't
+      // be asked about (no free check, or no answer) is saved and marked.
+      const check = await ctx.checkApiKey(provider, key, chosenVariant?.key);
+      if (check.verdict === "refused") {
+        log("INFO", "auth", "API key refused at save", { provider: storageKey });
+        json(res, 422, {
+          error: `${meta.apiKeyLabel ?? meta.label} refused this key. Check you copied all of it.`,
+          reason: "key_refused",
+        });
+        return;
+      }
+      // A regional key (MiniMax, Xiaomi Token Plan) goes to the endpoint that knew it.
+      const baseUrl = check.baseUrl ?? chosenVariant?.baseUrl ?? meta.apiKeyBaseUrl;
       const creds: OAuthCredentials = {
         accessToken: key,
         refreshToken: "",
         expiresAt: Date.now() + 365 * 24 * 60 * 60 * 1000 * 100, // ~100y
         ...(baseUrl ? { baseUrl } : {}),
+        ...(check.verdict === "unknown" ? { unchecked: true } : {}),
       };
       await ctx.auth.setCredentials(storageKey, creds);
       // auth.json is shared by every window, so this is a global change:
@@ -75,7 +103,65 @@ export function handleAuthRoutes(
       // who is logged in, so every window's picker is now stale — without
       // this the new models don't appear until the session is reopened.
       ctx.broadcastAll("models_change", {});
-      json(res, 200, { ok: true });
+      json(res, 200, { ok: true, checked: check.verdict === "accepted" });
+    });
+    return true;
+  }
+
+  // A key the provider refused mid-chat is set aside, not deleted. These two
+  // act on it: ask the provider again (only "accepted" puts it back), or delete it.
+  if (method === "POST" && (url === "/auth/key/recheck" || url === "/auth/key/remove")) {
+    void readBody(req, res).then(async (raw) => {
+      if (raw === null) return;
+      let provider = "";
+      let variant: string | undefined;
+      try {
+        const body = JSON.parse(raw) as { provider?: string; variant?: string };
+        provider = body.provider ?? "";
+        variant = body.variant;
+      } catch {
+        json(res, 400, { error: "invalid JSON body" });
+        return;
+      }
+      const meta = AUTH_PROVIDERS.find((p) => p.value === provider);
+      if (!meta || !meta.methods.includes("apikey")) {
+        json(res, 400, { error: "provider does not support API key auth" });
+        return;
+      }
+      // Only this provider's own storage keys: the body never names a file entry.
+      const keys = meta.apiKeyVariants?.map((v) => v.key) ?? [provider];
+      const candidates = variant && keys.includes(variant) ? [variant] : keys;
+      let storageKey: string | undefined;
+      for (const k of candidates) {
+        if (await ctx.auth.refusedKey(k)) {
+          storageKey = k;
+          break;
+        }
+      }
+      if (url === "/auth/key/remove") {
+        const removed = storageKey ? await ctx.auth.removeRefusedKey(storageKey) : false;
+        if (removed) {
+          log("INFO", "auth", "Refused API key removed", { provider: storageKey ?? provider });
+          ctx.broadcastAll("auth_change", { provider });
+        }
+        json(res, 200, { ok: true, removed });
+        return;
+      }
+      const result = storageKey
+        ? await ctx.auth.recheckRefusedKey(storageKey, {
+            check: (k, key) => ctx.checkApiKey(provider, key, k),
+          })
+        : "missing";
+      log("INFO", "auth", "Refused API key checked again", {
+        provider: storageKey ?? provider,
+        result,
+      });
+      if (result === "accepted") {
+        // Back in use: the provider is connected again and its models are back.
+        ctx.broadcastAll("auth_change", { provider });
+        ctx.broadcastAll("models_change", {});
+      }
+      json(res, 200, { ok: true, result });
     });
     return true;
   }
@@ -95,26 +181,33 @@ export function handleAuthRoutes(
         json(res, 400, { error: "provider does not support OAuth" });
         return;
       }
-      if (ctx.oauthInFlight) {
-        json(res, 409, { error: "a login is already in progress" });
-        return;
+      // The newest sign-in wins. An older one (this window's, or another
+      // window's for the same provider: both would write the same auth.json
+      // entry) is stopped first, so a start is never refused as "already in
+      // progress" on account of a sign-in nobody is finishing.
+      const older = new Set<SignIn>();
+      const mine = ctx.signIn;
+      if (mine) {
+        stopSignIn(mine, "replaced", { silent: true });
+        older.add(mine);
       }
-      // A login writes the shared ~/.gg/auth.json, so two windows racing the
-      // same provider means two browser tabs and two token exchanges whose
-      // writes clobber each other. The per-session flag above cannot see
-      // that — guard the provider daemon-wide as well.
-      if (ctx.oauthInFlightProviders.has(provider)) {
-        json(res, 409, {
-          error: `a ${meta.label} login is already in progress in another window`,
-        });
-        return;
+      const theirs = ctx.signIns.get(provider);
+      if (theirs && theirs !== mine) {
+        stopSignIn(theirs, "replaced");
+        older.add(theirs);
       }
-      ctx.oauthInFlight = true;
-      ctx.oauthInFlightProviders.add(provider);
+      const signIn = createSignIn(provider);
+      ctx.signIn = signIn;
+      ctx.signIns.set(provider, signIn);
+      const limit = setTimeout(() => stopSignIn(signIn, "timeout"), signInLimitMs());
+      limit.unref();
       json(res, 202, { accepted: true });
       void (async () => {
-        const cb = ctx.authCallbacks();
+        const cb = ctx.authCallbacks(signIn);
         try {
+          // The one it replaced must have let go first: OpenAI's holds port 1455.
+          await waitForHandover(older);
+          throwIfCancelled(signIn.controller.signal);
           let creds: OAuthCredentials;
           let storageKey = provider;
           if (provider === "anthropic") creds = await loginAnthropic(cb);
@@ -128,6 +221,8 @@ export function handleAuthRoutes(
           } else {
             throw new Error(`OAuth not implemented for ${provider}`);
           }
+          // Stopped while its last request was in the air: don't connect.
+          throwIfCancelled(signIn.controller.signal);
           await ctx.auth.setCredentials(storageKey, creds);
           // Terminal outcome of a GLOBAL change: every window's login modal
           // should close and its provider list refresh, not just the one
@@ -140,16 +235,42 @@ export function handleAuthRoutes(
           // Deliberately session-scoped: this is the outcome of ONE window's
           // attempt. Another window that never pressed Connect has nothing to
           // show an error about, and its modal correctly still offers login.
-          ctx.broadcast("auth_error", {
-            provider,
-            message: err instanceof Error ? err.message : String(err),
-          });
+          const ended = signInEnded(signIn, err);
+          log("INFO", "auth", "sign-in ended", { provider, reason: ended.reason });
+          if (!signIn.silent) ctx.broadcast("auth_error", ended);
         } finally {
-          ctx.oauthInFlight = false;
-          ctx.oauthInFlightProviders.delete(provider);
-          ctx.pendingCode = null;
+          clearTimeout(limit);
+          signIn.pendingCode = null;
+          // Only its own entries: a newer sign-in may already hold these.
+          if (ctx.signIn === signIn) ctx.signIn = null;
+          if (ctx.signIns.get(provider) === signIn) ctx.signIns.delete(provider);
+          signIn.release();
         }
       })();
+    });
+    return true;
+  }
+
+  // Stop this window's sign-in. Naming the provider keeps a late cancel for an
+  // older sign-in from stopping the newer one that replaced it.
+  if (method === "POST" && url === "/auth/oauth/cancel") {
+    void readBody(req, res).then((raw) => {
+      if (raw === null) return;
+      let provider: string | undefined;
+      try {
+        const parsed = (raw.trim() ? JSON.parse(raw) : {}) as { provider?: unknown };
+        provider = typeof parsed.provider === "string" ? parsed.provider : undefined;
+      } catch {
+        json(res, 400, { error: "invalid JSON body" });
+        return;
+      }
+      const signIn = ctx.signIn;
+      const cancelled =
+        signIn !== null &&
+        (provider === undefined || signIn.provider === provider) &&
+        stopSignIn(signIn, "cancelled");
+      // Nothing to stop is not an error: the window calls this as it closes.
+      json(res, 200, { ok: true, cancelled });
     });
     return true;
   }
@@ -164,12 +285,14 @@ export function handleAuthRoutes(
         json(res, 400, { error: "invalid JSON body" });
         return;
       }
-      if (!ctx.pendingCode) {
+      const signIn = ctx.signIn;
+      const deliver = signIn?.pendingCode;
+      if (!signIn || !deliver) {
         json(res, 409, { error: "no login is awaiting a code" });
         return;
       }
-      ctx.pendingCode(code.trim());
-      ctx.pendingCode = null;
+      signIn.pendingCode = null;
+      deliver(code.trim());
       json(res, 200, { ok: true });
     });
     return true;

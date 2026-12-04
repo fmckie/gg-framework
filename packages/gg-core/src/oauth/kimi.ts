@@ -26,6 +26,7 @@ import path from "node:path";
 
 import { getAppPaths } from "../paths.js";
 import { oauthRequestSignal } from "./request-timeout.js";
+import { cancellableSleep, raceCancel, throwIfCancelled } from "./cancel.js";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "./types.js";
 
 /** Public OAuth client id registered by Kimi Code (no client secret / PKCE). */
@@ -274,19 +275,15 @@ async function pollDeviceToken(deviceCode: string): Promise<PollResult> {
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
 /**
  * Drive the Kimi device-code flow end-to-end. Shows the verification URL +
  * user code via callbacks, opens the browser, and polls until the user
  * authorizes (or a 15-minute local timeout elapses).
  */
 export async function loginKimi(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials> {
-  const auth = await requestDeviceAuthorization();
+  const { signal } = callbacks;
+  throwIfCancelled(signal);
+  const auth = await raceCancel(requestDeviceAuthorization(), signal);
 
   callbacks.onStatus(
     `Visit ${auth.verificationUri || auth.verificationUriComplete} and enter code: ${auth.userCode}`,
@@ -298,8 +295,8 @@ export async function loginKimi(callbacks: OAuthLoginCallbacks): Promise<OAuthCr
   let interval = Math.max(auth.interval, 1);
 
   while (Date.now() < deadline) {
-    await sleep(interval * 1000);
-    const result = await pollDeviceToken(auth.deviceCode);
+    await cancellableSleep(interval * 1000, signal);
+    const result = await raceCancel(pollDeviceToken(auth.deviceCode), signal);
     if (result.kind === "success") return result.creds;
     if (result.kind === "denied") {
       throw new Error("Kimi authorization was denied.");

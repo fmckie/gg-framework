@@ -6,6 +6,7 @@ import { execFileSync, spawn, type ChildProcessByStdio } from "node:child_proces
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ollamaInstalled } from "@kleio/core";
 import { removeWhenReleased } from "./core/lsp/test-support.js";
 
 /**
@@ -30,7 +31,7 @@ let token = "";
 const openStreams: http.IncomingMessage[] = [];
 
 /** Start the daemon on an ephemeral port and wait for its listening handshake. */
-async function startDaemon(): Promise<void> {
+async function startDaemon(extraEnv: Record<string, string> = {}): Promise<void> {
   daemon = spawn(process.execPath, [SIDECAR], {
     cwd: tmpProject,
     env: {
@@ -39,6 +40,9 @@ async function startDaemon(): Promise<void> {
       USERPROFILE: tmpHome,
       GG_APP_CWD: tmpProject,
       GG_APP_PORT: "0",
+      // These tests save made-up keys: never ask a real provider about them.
+      GG_APP_KEY_CHECK: "off",
+      ...extraEnv,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -161,9 +165,12 @@ async function createSession(): Promise<string> {
   return res.json.sessionId as string;
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 15_000): Promise<void> {
+async function waitFor(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 15_000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
+  while (!(await predicate())) {
     if (Date.now() > deadline) throw new Error("timed out waiting for condition");
     await new Promise((r) => setTimeout(r, 25));
   }
@@ -182,7 +189,7 @@ beforeEach(async () => {
   await startDaemon();
 });
 
-afterEach(async ({ task }) => {
+async function stopDaemon(): Promise<void> {
   for (const stream of openStreams.splice(0)) stream.destroy();
   const runningDaemon = daemon;
   daemon = undefined;
@@ -196,6 +203,10 @@ afterEach(async ({ task }) => {
       runningDaemon.kill("SIGKILL");
     });
   }
+}
+
+afterEach(async ({ task }) => {
+  await stopDaemon();
   // A daemon-side hang (seen once on Windows CI) leaves no trace in the test output.
   if (task.result?.state === "fail") await printSidecarLogTail();
   const removeOptions = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };
@@ -422,6 +433,66 @@ describe("connecting a provider", () => {
     expect(cloudModels.every((m) => m.provider === "xai")).toBe(true);
   }, 90_000);
 
+  it("marks a key it couldn't check, and still counts the provider as connected", async () => {
+    const windowA = await createSession();
+    const keyStates = async (): Promise<Record<string, unknown>> => {
+      const status = await request("GET", "/auth/status", { session: windowA });
+      const list = status.json.providers as {
+        value: string;
+        connected: boolean;
+        keyState?: string;
+      }[];
+      return Object.fromEntries(list.map((p) => [p.value, [p.connected, p.keyState]]));
+    };
+    expect((await keyStates()).deepseek).toEqual([false, undefined]);
+
+    // The check is off in this suite, as it is for a provider with none.
+    const saved = await request("POST", "/auth/apikey", {
+      session: windowA,
+      body: { provider: "deepseek", key: "sk-test-key" },
+    });
+    expect(saved.json).toEqual({ ok: true, checked: false });
+    expect((await keyStates()).deepseek).toEqual([true, "unchecked"]);
+
+    // A key saved before the mark existed has none, and reads as plain.
+    const authFile = path.join(tmpHome, ".gg", "auth.json");
+    const stored = JSON.parse(await fs.readFile(authFile, "utf-8")) as Record<
+      string,
+      Record<string, unknown>
+    >;
+    expect(stored.deepseek?.unchecked).toBe(true);
+    delete stored.deepseek!.unchecked;
+    await fs.writeFile(authFile, JSON.stringify(stored));
+    await waitFor(
+      async () => (await keyStates()).deepseek?.toString() === [true, undefined].toString(),
+    );
+
+    // A key the provider refused mid-chat is set aside: not connected, and
+    // the status says so with the time, without ever carrying the key.
+    stored["refused:deepseek"] = { ...stored.deepseek!, refusedAt: 1_700_000_000_000 };
+    delete stored.deepseek;
+    await fs.writeFile(authFile, JSON.stringify(stored));
+    await waitFor(
+      async () => (await keyStates()).deepseek?.toString() === [false, "refused"].toString(),
+    );
+    const status = await request("GET", "/auth/status", { session: windowA });
+    const deepseek = (status.json.providers as Record<string, unknown>[]).find(
+      (p) => p.value === "deepseek",
+    );
+    expect(deepseek?.keyRefusedAt).toBe(1_700_000_000_000);
+    // The key form's "Get a key" link comes from the host's list.
+    expect(deepseek?.apiKeyUrl).toBe("https://platform.deepseek.com/api_keys");
+    expect(JSON.stringify(status.json)).not.toContain("sk-test-key");
+
+    // Remove key deletes it, and the provider is plainly not connected again.
+    const removed = await request("POST", "/auth/key/remove", {
+      session: windowA,
+      body: { provider: "deepseek" },
+    });
+    expect(removed.json).toEqual({ ok: true, removed: true });
+    expect((await keyStates()).deepseek).toEqual([false, undefined]);
+  }, 90_000);
+
   it("closes the login modal in every window via auth_done", async () => {
     const windowA = await createSession();
     const windowB = await createSession();
@@ -444,7 +515,9 @@ describe("connecting a provider", () => {
 
 describe("OAuth login across windows", () => {
   /** Park an Anthropic OAuth flow at its "paste the code" step in one window. */
-  async function startParkedLogin(session: string): Promise<{ types: string[] }> {
+  async function startParkedLogin(
+    session: string,
+  ): Promise<Awaited<ReturnType<typeof openEventStream>>> {
     const stream = await openEventStream(session);
     const started = await request("POST", "/auth/oauth/start", {
       session,
@@ -470,20 +543,169 @@ describe("OAuth login across windows", () => {
     expect(streamB.types).not.toContain("auth_need_code");
   }, 90_000);
 
-  it("refuses a second window's login for the same provider", async () => {
+  /** The `auth_error` frames a window has received. */
+  function authErrors(stream: {
+    frames: { type: string; data?: Record<string, unknown> }[];
+  }): Record<string, unknown>[] {
+    return stream.frames.filter((f) => f.type === "auth_error").map((f) => f.data ?? {});
+  }
+
+  function count(stream: { types: string[] }, type: string): number {
+    return stream.types.filter((t) => t === type).length;
+  }
+
+  async function signInOf(session: string): Promise<unknown> {
+    return (await request("GET", "/auth/status", { session })).json.signIn;
+  }
+
+  it("lets the newest sign-in win across two windows, and tells the older window why", async () => {
     const windowA = await createSession();
     const windowB = await createSession();
-    await startParkedLogin(windowA);
+    const streamA = await startParkedLogin(windowA);
 
-    // Two flows for one provider means two browser tabs and two token
-    // exchanges racing to write the same auth.json entry. The per-session
-    // guard cannot see across windows; the daemon-wide one must.
+    // Two flows for one provider would race two token exchanges into the same
+    // auth.json entry. The older one is stopped rather than the newer refused:
+    // a sign-in nobody is finishing must never block the next one.
+    const streamB = await openEventStream(windowB);
     const second = await request("POST", "/auth/oauth/start", {
       session: windowB,
       body: { provider: "anthropic" },
     });
-    expect(second.status).toBe(409);
-    expect(String(second.json.error)).toContain("another window");
+    expect(second.status).toBe(202);
+    await waitFor(() => streamB.types.includes("auth_need_code"));
+    await waitFor(() => authErrors(streamA).length > 0);
+
+    expect(authErrors(streamA)).toEqual([
+      {
+        provider: "anthropic",
+        reason: "replaced",
+        message: "Sign-in was started again in another window.",
+      },
+    ]);
+    expect(authErrors(streamB)).toEqual([]);
+    expect(await signInOf(windowA)).toBeNull();
+    expect(await signInOf(windowB)).toBe("anthropic");
+  }, 90_000);
+
+  it("lets the newest sign-in win in one window, with nothing to report", async () => {
+    const windowA = await createSession();
+    const stream = await startParkedLogin(windowA);
+
+    const again = await request("POST", "/auth/oauth/start", {
+      session: windowA,
+      body: { provider: "anthropic" },
+    });
+    // Never "a login is already in progress".
+    expect(again.status).toBe(202);
+    await waitFor(() => count(stream, "auth_need_code") === 2);
+    expect(await signInOf(windowA)).toBe("anthropic");
+
+    // A different provider replaces it too: the window has moved on. (OpenAI's
+    // flow waits on a local listener, so this needs no network.)
+    const other = await request("POST", "/auth/oauth/start", {
+      session: windowA,
+      body: { provider: "openai" },
+    });
+    expect(other.status).toBe(202);
+    await waitFor(async () => (await signInOf(windowA)) === "openai");
+    // The window replaced its own sign-in: there is no error to show it.
+    expect(authErrors(stream).filter((e) => e.reason === "replaced")).toEqual([]);
+    await request("POST", "/auth/oauth/cancel", { session: windowA, body: {} });
+  }, 90_000);
+
+  it("cancels a sign-in that is waiting, so the next one starts at once", async () => {
+    const windowA = await createSession();
+    expect(await signInOf(windowA)).toBeNull();
+    const stream = await startParkedLogin(windowA);
+    expect(await signInOf(windowA)).toBe("anthropic");
+
+    // A late cancel for some other provider must not stop this one.
+    const wrong = await request("POST", "/auth/oauth/cancel", {
+      session: windowA,
+      body: { provider: "openai" },
+    });
+    expect(wrong.json).toEqual({ ok: true, cancelled: false });
+    expect(await signInOf(windowA)).toBe("anthropic");
+
+    const cancelled = await request("POST", "/auth/oauth/cancel", {
+      session: windowA,
+      body: { provider: "anthropic" },
+    });
+    expect(cancelled.json).toEqual({ ok: true, cancelled: true });
+    await waitFor(() => authErrors(stream).length > 0);
+    expect(authErrors(stream)).toEqual([
+      { provider: "anthropic", reason: "cancelled", message: "Sign-in cancelled." },
+    ]);
+    expect(await signInOf(windowA)).toBeNull();
+
+    // Anthropic's flow waits on a pasted code with no limit of its own: before
+    // cancel existed this start answered 409 until the app was restarted.
+    const next = await request("POST", "/auth/oauth/start", {
+      session: windowA,
+      body: { provider: "anthropic" },
+    });
+    expect(next.status).toBe(202);
+    await waitFor(() => count(stream, "auth_need_code") === 2);
+
+    // Cancelling with nothing running is not an error: a closing window calls it.
+    await request("POST", "/auth/oauth/cancel", { session: windowA, body: {} });
+    await waitFor(async () => (await signInOf(windowA)) === null);
+    const idle = await request("POST", "/auth/oauth/cancel", { session: windowA });
+    expect(idle.status).toBe(200);
+    expect(idle.json).toEqual({ ok: true, cancelled: false });
+  }, 90_000);
+
+  it("refuses a pasted code once the sign-in has been cancelled", async () => {
+    const windowA = await createSession();
+    await startParkedLogin(windowA);
+    await request("POST", "/auth/oauth/cancel", { session: windowA, body: {} });
+    await waitFor(async () => (await signInOf(windowA)) === null);
+
+    const late = await request("POST", "/auth/oauth/code", {
+      session: windowA,
+      body: { code: "anything#state" },
+    });
+    expect(late.status).toBe(409);
+  }, 90_000);
+
+  it("stops a window's sign-in when the window's session is disposed", async () => {
+    const windowA = await createSession();
+    await startParkedLogin(windowA);
+
+    const gone = await request("DELETE", `/session/${windowA}`);
+    expect(gone.status).toBe(200);
+
+    // The window is gone, so the outcome is read from the sidecar's own log.
+    const logFile = path.join(tmpHome, ".gg", "gg-app-sidecar.log");
+    const ended = (): Promise<boolean> =>
+      fs.readFile(logFile, "utf-8").then(
+        (text) => /sign-in ended.*anthropic.*cancelled/.test(text),
+        () => false,
+      );
+    await waitFor(ended);
+  }, 90_000);
+
+  it("ends a sign-in nobody finishes at the time limit", async () => {
+    await stopDaemon();
+    await startDaemon({ GG_APP_SIGN_IN_LIMIT_MS: "1500" });
+    const windowA = await createSession();
+    const stream = await startParkedLogin(windowA);
+
+    await waitFor(() => authErrors(stream).length > 0);
+    expect(authErrors(stream)).toEqual([
+      {
+        provider: "anthropic",
+        reason: "timeout",
+        message: "The sign-in ran out of time. Try again.",
+      },
+    ]);
+    expect(await signInOf(windowA)).toBeNull();
+
+    const next = await request("POST", "/auth/oauth/start", {
+      session: windowA,
+      body: { provider: "anthropic" },
+    });
+    expect(next.status).toBe(202);
   }, 90_000);
 
   it("allows a different provider to log in concurrently", async () => {
@@ -615,6 +837,22 @@ describe("dual-auth providers (OAuth + API key)", () => {
     const after = await providerStatus(session, "xai");
     expect(after.connectedMethods).toEqual(["oauth"]);
     expect(after.connected).toBe(true);
+  }, 90_000);
+
+  it("says whether Ollama is installed on the host, looked up on every ask", async () => {
+    const session = await createSession();
+    const installed = async (): Promise<unknown> =>
+      ((await request("GET", "/local", { session })).json.ollama as { installed?: unknown })
+        ?.installed;
+    // The daemon runs with this test's environment and the temp home.
+    const expected = ollamaInstalled({ env: { ...process.env, HOME: tmpHome }, home: tmpHome });
+    expect(await installed()).toBe(expected);
+
+    // Where this machine has no Ollama, installing it shows without a restart.
+    if (!expected && process.platform === "darwin") {
+      await fs.mkdir(path.join(tmpHome, "Applications", "Ollama.app"), { recursive: true });
+      expect(await installed()).toBe(true);
+    }
   }, 90_000);
 
   // Gemini is hidden (gg-core hidden-providers.ts): Google no longer serves
