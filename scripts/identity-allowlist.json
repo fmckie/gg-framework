@@ -1296,14 +1296,13 @@
     },
     {
       "id": "pending-changeset-upstream-package-coordinates",
-      "path": ".changeset/*.md",
+      "path": ".changeset/first-chat-no-dead-ends-editor.md",
       "scope": "content",
       "targets": [
         "tracked"
       ],
       "match": {
-        "regex": "@kenkaiiii/(?:gg-pixel|gg-editor(?:-premiere-panel)?|gg-voice)",
-        "flags": "gu"
+        "literal": "\"@kenkaiiii/gg-editor\": patch"
       },
       "expectedOccurrences": {
         "tracked": 1,
@@ -1311,8 +1310,8 @@
       },
       "bucket": "compatibility",
       "owner": "Dependency owners",
-      "reason": "A pending changeset must name the package it bumps, and these packages still publish under their upstream coordinates.",
-      "removeWhen": "The changeset is consumed by a release, or the package is published under an owned @kleio name."
+      "reason": "This pending changeset must name the package it bumps, and gg-editor still publishes under its upstream npm scope.",
+      "removeWhen": "A release consumes this changeset (the file is deleted), or gg-editor publishes under an owned @kleio name."
     },
     {
       "id": "operator-guide-legacy-command-aliases",
