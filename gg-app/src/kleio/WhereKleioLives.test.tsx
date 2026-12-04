@@ -288,6 +288,8 @@ describe("WhereKleioLives", () => {
     setUp();
     expect(await finished()).toBeDefined();
     expect(screen.queryByRole("button")).toBeNull();
+    // The wait starts in an effect that may not have run when the heading shows.
+    await waitFor(() => expect(relaunch).toHaveBeenCalledOnce());
     act(() => void vi.advanceTimersByTime(REOPEN_WAIT_MS));
     expect(screen.getByRole("button", { name: "Open Kleio" })).toBeDefined();
     expect(relaunch).toHaveBeenCalledOnce();
