@@ -18,6 +18,7 @@ import {
   toModelInfo,
   type LocalEndpoint,
   type LocalEndpointKind,
+  ollamaInstalled,
 } from "./local-models.js";
 
 type Routes = Record<string, unknown>;
@@ -617,5 +618,94 @@ describe("Ollama context sizes", () => {
     expect(requests).toEqual(["GET /api/ps"]);
     expect(await ollamaServedContext(endpoint, "qwen3:0.6b", { load: true })).toBe(16384);
     expect(requests.slice(1)).toEqual(["POST /api/generate", "GET /api/ps"]);
+  });
+});
+
+describe("ollamaInstalled", () => {
+  const found = (...files: string[]) => {
+    const asked: string[] = [];
+    return {
+      asked,
+      exists: (file: string): boolean => {
+        asked.push(file);
+        return files.includes(file);
+      },
+    };
+  };
+
+  it("finds the command on the host's PATH", () => {
+    const fsys = found("/Users/me/bin/ollama");
+    expect(
+      ollamaInstalled({
+        platform: "darwin",
+        home: "/Users/me",
+        env: { PATH: "/usr/bin:/Users/me/bin" },
+        exists: fsys.exists,
+      }),
+    ).toBe(true);
+    expect(fsys.asked).toEqual(["/usr/bin/ollama", "/Users/me/bin/ollama"]);
+  });
+
+  it("finds the Mac app in either Applications folder, with nothing on PATH", () => {
+    for (const app of ["/Applications/Ollama.app", "/Users/me/Applications/Ollama.app"]) {
+      expect(
+        ollamaInstalled({
+          platform: "darwin",
+          home: "/Users/me",
+          env: { PATH: "/usr/bin" },
+          exists: found(app).exists,
+        }),
+      ).toBe(true);
+    }
+  });
+
+  it("finds the Windows install, by command or by its folder", () => {
+    expect(
+      ollamaInstalled({
+        platform: "win32",
+        home: "C:\\Users\\me",
+        env: { Path: "C:\\Windows;C:\\tools" },
+        exists: found("C:\\tools\\ollama.exe").exists,
+      }),
+    ).toBe(true);
+    expect(
+      ollamaInstalled({
+        platform: "win32",
+        home: "C:\\Users\\me",
+        env: { Path: "C:\\Windows", LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local" },
+        exists: found("C:\\Users\\me\\AppData\\Local\\Programs\\Ollama").exists,
+      }),
+    ).toBe(true);
+  });
+
+  it("says it couldn't find it when it is nowhere it looks", () => {
+    const nothing = found();
+    expect(
+      ollamaInstalled({
+        platform: "darwin",
+        home: "/Users/me",
+        env: { PATH: "/usr/bin::/bin" },
+        exists: nothing.exists,
+      }),
+    ).toBe(false);
+    // An empty PATH entry is skipped, not read as the current folder.
+    expect(nothing.asked).toEqual([
+      "/usr/bin/ollama",
+      "/bin/ollama",
+      "/Applications/Ollama.app",
+      "/Users/me/Applications/Ollama.app",
+    ]);
+    expect(
+      ollamaInstalled({ platform: "linux", home: "/home/me", env: {}, exists: nothing.exists }),
+    ).toBe(false);
+    // A Mac app folder means nothing on Linux.
+    expect(
+      ollamaInstalled({
+        platform: "linux",
+        home: "/home/me",
+        env: { PATH: "/usr/bin" },
+        exists: found("/Applications/Ollama.app").exists,
+      }),
+    ).toBe(false);
   });
 });

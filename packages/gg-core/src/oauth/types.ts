@@ -21,6 +21,10 @@ export interface OAuthCredentials {
    * as checked.
    */
   unchecked?: boolean;
+  /** Set on a `refused:<key>` entry: when the provider refused this API key (ms). */
+  refusedAt?: number;
+  /** Set on a `refused:<key>` entry: the HTTP status it was refused with. */
+  refusedStatus?: number;
 }
 
 export interface OAuthLoginCallbacks {
