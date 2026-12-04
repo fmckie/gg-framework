@@ -599,6 +599,16 @@ const inflightLockfileScans = new Map<
   Promise<{ stamp: LockfileStamp; found: InstalledThreat[] }>
 >();
 
+/**
+ * The provider's "I don't know this key": a 401, or xAI's 400 "Incorrect API
+ * key provided" (xAI doesn't answer a bad key with a 401).
+ */
+export function isRefusedKeyError(error: unknown, provider: string): error is ProviderError {
+  if (!(error instanceof ProviderError)) return false;
+  if (error.statusCode === 401) return true;
+  return provider === "xai" && error.statusCode === 400 && /incorrect api key/i.test(error.message);
+}
+
 function sharedLockfileScan(
   cwd: string,
   options: PackageCheckOptions | undefined,
@@ -2675,22 +2685,32 @@ export class AgentSession {
       }
     };
 
-    const clearInvalidStaticApiKey = async (error: unknown): Promise<boolean> => {
-      if (!(error instanceof ProviderError) || error.statusCode !== 401) return false;
+    // The provider refused a static API key: set it aside (never delete it,
+    // a 401 doesn't prove a key is dead) and mark the error so the app can say
+    // whose key it was and where to fix it.
+    const setAsideRefusedApiKey = async (error: unknown): Promise<boolean> => {
+      if (!isRefusedKeyError(error, this.provider)) return false;
       if (!(await this.authStorage.isStaticApiKey(this.provider))) return false;
 
-      // Clear whichever key actually resolved (the request may have used a
+      // Whichever key actually resolved (the request may have used a
       // fallback key, not the model's first preference).
       const badKey =
         (await this.authStorage.pickStorageKey(this.currentAuthStorageKeys())) ??
         this.currentAuthStorageKeys()[0]!;
-      const cleared = await this.authStorage.clearRejectedApiKey(badKey);
+      const setAside = await this.authStorage.setAsideRejectedApiKey(badKey, {
+        ...(error.statusCode !== undefined ? { status: error.statusCode } : {}),
+        rejectedToken: lastResolvedAccessToken,
+      });
       log(
         "WARN",
         "auth",
-        `Got 401 for ${this.provider} (${badKey}) — ` +
-          (cleared ? "API key is invalid or revoked" : "key rejected, kept on file"),
+        `Got ${error.statusCode} for ${this.provider} (${badKey}) — ` +
+          (setAside ? "API key refused, set aside" : "key rejected, kept on file"),
       );
+      if (setAside) {
+        error.keyRefused = true;
+        this.eventBus.emit("key_refused", { provider: this.provider });
+      }
       return true;
     };
 
@@ -2757,7 +2777,7 @@ export class AgentSession {
           // The fallback is inside this catch branch, so its errors do not pass
           // through the outer 401 handler. Clear a rejected API key explicitly
           // before surfacing the error and prompting the user to log in again.
-          await clearInvalidStaticApiKey(fallbackErr);
+          await setAsideRefusedApiKey(fallbackErr);
           throw fallbackErr;
         }
       } else if (
@@ -2774,16 +2794,18 @@ export class AgentSession {
         try {
           await runAgentLoop(creds.accessToken, creds.accountId, creds.projectId);
         } catch (retryErr) {
-          await clearInvalidStaticApiKey(retryErr);
+          await setAsideRefusedApiKey(retryErr);
           throw retryErr;
         }
-      } else if (err instanceof ProviderError && err.statusCode === 401) {
+      } else if (isRefusedKeyError(err, this.provider)) {
         // Static API-key providers (GLM, Moonshot API key, etc.) have no refresh
-        // mechanism — retrying with the same key is pointless. Clear the
-        // credential and surface the error so the user re-logins. Subscription
-        // OAuth (active for `moonshot`/`xai` when present) is refreshable, so it
-        // falls through to the force-refresh path below.
-        if (await clearInvalidStaticApiKey(err)) throw err;
+        // mechanism — retrying with the same key is pointless. Set the key
+        // aside and surface the error so the user checks or replaces it.
+        // Subscription OAuth (active for `moonshot`/`xai` when present) is
+        // refreshable, so it falls through to the force-refresh path below.
+        if (await setAsideRefusedApiKey(err)) throw err;
+        // Only a 401 is worth a refresh; xAI's 400 on a token isn't one.
+        if (err.statusCode !== 401) throw err;
 
         log("INFO", "auth", "Got 401, force-refreshing token and retrying");
         creds = await this.authStorage.resolveCredentials(this.provider, {

@@ -1,12 +1,13 @@
 /**
  * What a session does to the stored API key it ran on: a key saved without a
- * check is marked good by its first reply.
+ * check is marked good by its first reply, and a key the provider refuses is
+ * set aside, never deleted.
  */
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Message } from "@kleio/ai";
+import { ProviderError, formatChatError, type Message } from "@kleio/ai";
 import type * as GgAgentModule from "@kleio/agent";
 import type * as McpModule from "./mcp/index.js";
 import { useFakeHome } from "../test-support/fake-home.js";
@@ -140,5 +141,84 @@ describe("a key saved without a check", () => {
     expect(confirmed).toEqual([]);
     expect((await fs.stat(authFile)).mtimeMs).toBe(before);
     await session.dispose();
+  });
+});
+
+describe("a key the provider refuses in the middle of a chat", () => {
+  /** A run in which the provider answers with an error. */
+  function refuseWith(error: Error): void {
+    // eslint-disable-next-line require-yield
+    agentLoopMock.mockImplementation(async function* () {
+      throw error;
+    });
+  }
+  async function promptAndCatch(session: { prompt: (text: string) => Promise<unknown> }) {
+    return session.prompt("hi").then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+  }
+
+  it("is set aside with the time and status, never deleted, and every window is told", async () => {
+    await writeAuth({ deepseek: key(), anthropic: key({ accessToken: "other" }) });
+    const session = await makeSession();
+    const refused: unknown[] = [];
+    session.eventBus.on("key_refused", (d) => refused.push(d));
+    refuseWith(new ProviderError("deepseek", "Authentication Fails", { statusCode: 401 }));
+    const before = Date.now();
+
+    const thrown = await promptAndCatch(session);
+
+    const stored = await readAuth();
+    expect(Object.keys(stored).sort()).toEqual(["anthropic", "refused:deepseek"]);
+    expect(stored["refused:deepseek"]).toMatchObject({ accessToken: "a-key", refusedStatus: 401 });
+    expect(stored["refused:deepseek"]?.refusedAt).toBeGreaterThanOrEqual(before);
+    expect(refused).toEqual([{ provider: "deepseek" }]);
+    // The error names the provider and the fix, not "sign-in needs attention".
+    expect(thrown).toBeInstanceOf(ProviderError);
+    expect(formatChatError(thrown)).toMatchObject({
+      reason: "key_refused",
+      provider: "deepseek",
+      headline: "DeepSeek refused your API key",
+      guidance: "Check it again or replace it in AI Providers.",
+    });
+    await session.dispose();
+  });
+
+  it("is set aside on xAI's 400, which is how xAI answers a key it doesn't know", async () => {
+    await writeAuth({ xai: key() });
+    const session = await makeSession("xai", "grok-4.7");
+    refuseWith(
+      new ProviderError("xai", "Incorrect API key provided: a-***ey.", { statusCode: 400 }),
+    );
+
+    const thrown = await promptAndCatch(session);
+
+    const stored = await readAuth();
+    expect(Object.keys(stored)).toEqual(["refused:xai"]);
+    expect(stored["refused:xai"]).toMatchObject({ accessToken: "a-key", refusedStatus: 400 });
+    expect(formatChatError(thrown).headline).toBe("xAI refused your API key");
+    await session.dispose();
+  });
+
+  it("stays in use after an error that isn't a refusal", async () => {
+    await writeAuth({ deepseek: key(), xai: key() });
+    const refused: unknown[] = [];
+    const cases: [string, string, ProviderError][] = [
+      ["deepseek", "deepseek-v4-pro", new ProviderError("deepseek", "boom", { statusCode: 500 })],
+      ["deepseek", "deepseek-v4-pro", new ProviderError("deepseek", "no", { statusCode: 403 })],
+      // A 400 that isn't about the key (a bad request) proves nothing about it.
+      ["xai", "grok-4.7", new ProviderError("xai", "Invalid request body", { statusCode: 400 })],
+    ];
+    for (const [provider, model, error] of cases) {
+      const session = await makeSession(provider, model);
+      session.eventBus.on("key_refused", (d) => refused.push(d));
+      refuseWith(error);
+      const thrown = await promptAndCatch(session);
+      expect(formatChatError(thrown).reason).not.toBe("key_refused");
+      await session.dispose();
+    }
+    expect(Object.keys(await readAuth()).sort()).toEqual(["deepseek", "xai"]);
+    expect(refused).toEqual([]);
   });
 });

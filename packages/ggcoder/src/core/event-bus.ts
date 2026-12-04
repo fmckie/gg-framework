@@ -49,6 +49,8 @@ export interface BusEventMap {
   error: { error: Error };
   /** A key saved unchecked just served its first reply; its mark is cleared. */
   key_confirmed: { provider: string };
+  /** The provider refused the stored API key mid-chat; it has been set aside. */
+  key_refused: { provider: string };
 
   // Server tool events
   server_tool_call: { id: string; name: string; input: unknown };

@@ -10,9 +10,19 @@ import {
   parseOllamaPullLine,
   advancesPhase,
   explainPullFailure,
+  ollamaAnswers,
+  ollamaHasModel,
+  OLLAMA_NOT_FOUND,
+  OLLAMA_NOT_RUNNING,
+  PULL_UNFINISHED,
 } from "../hf-pull.js";
 import { spawn } from "node:child_process";
-import type { AppPaths, LocalEndpointProbe, LocalEndpoint } from "@kleio/core";
+import {
+  ollamaInstalled,
+  type AppPaths,
+  type LocalEndpointProbe,
+  type LocalEndpoint,
+} from "@kleio/core";
 
 export interface HfPullManager {
   hfPull: HfPullState | null;
@@ -48,8 +58,19 @@ export function createHfPullManager(deps: {
       }[];
     }[];
   };
+  /** Whether Ollama's server answers, is installed, and has a model. For tests. */
+  ollama?: {
+    answers: () => Promise<boolean>;
+    installed: () => boolean;
+    has: (model: string) => Promise<boolean>;
+  };
 }): HfPullManager {
   const { paths, broadcast, scanLocalModels, broadcastAll, localStatePayload } = deps;
+  const ollama = deps.ollama ?? {
+    answers: () => ollamaAnswers(),
+    installed: ollamaInstalled,
+    has: (model: string) => ollamaHasModel(model),
+  };
   let hfPull: HfPullState | null = null;
 
   const hfPullPayload = (s: HfPullState): Record<string, unknown> => ({
@@ -122,6 +143,14 @@ export function createHfPullManager(deps: {
     if (hfPull?.child) {
       throw Object.assign(new Error("A download is already running."), { status: 409 });
     }
+    // `ollama pull` needs Ollama's server. Without it the command fails with
+    // "server not responding" after the Hub has already been asked: say so
+    // first, in plain words. 409, so it stays in the window and out of the chat.
+    if (!(await ollama.answers())) {
+      throw Object.assign(new Error(ollama.installed() ? OLLAMA_NOT_RUNNING : OLLAMA_NOT_FOUND), {
+        status: 409,
+      });
+    }
     // `recursive=true`: many repos (unsloth, mradermacher) keep quants in
     // per-quant subfolders, and a flat listing reports them as GGUF-less.
     const tree = (await hfHubJson(`/api/models/${repo}/tree/main?recursive=true`)) as unknown[];
@@ -176,6 +205,8 @@ export function createHfPullManager(deps: {
         // A redrawn frame repeats `pulling manifest` next to live progress; it
         // must not drag the modal back to "Contacting Ollama…".
         if (!advancesPhase(state.phase, parsed.phase)) continue;
+        // Only Ollama listing the model makes it installed (see close below).
+        if (parsed.phase === "success") continue;
         if (parsed.phase !== "error") {
           state.phase = parsed.phase;
           if (parsed.percent !== undefined) state.percent = parsed.percent;
@@ -217,16 +248,34 @@ export function createHfPullManager(deps: {
         state.child = null;
         if (state.phase === "success" || state.phase === "error") return; // cancelled
         if (code === 0) {
-          state.phase = "success";
-          state.percent = 100;
-          state.detail = undefined;
-          broadcast("hf_pull", hfPullPayload(state));
-          // The new model only exists to the app once Ollama lists it. Ollama's
-          // library is machine-wide, like the shared auth file, so every window
-          // gets the refresh — not just the one that ran the download.
-          void scanLocalModels(true)
-            .then(() => broadcastAll("models_change", { local: localStatePayload() }))
-            .catch(() => undefined);
+          // A server stopped mid-pull ends the stream cleanly and `ollama pull`
+          // still exits 0, so ask Ollama whether the model is really there.
+          void (async () => {
+            const has = await ollama.has(model);
+            const why = has
+              ? null
+              : (await ollama.answers())
+                ? PULL_UNFINISHED
+                : OLLAMA_NOT_RUNNING;
+            if (state.phase === "error") return; // cancelled meanwhile
+            if (why) {
+              state.phase = "error";
+              state.error = why;
+              state.detail = undefined;
+              broadcast("hf_pull", hfPullPayload(state));
+              return;
+            }
+            state.phase = "success";
+            state.percent = 100;
+            state.detail = undefined;
+            broadcast("hf_pull", hfPullPayload(state));
+            // The new model only exists to the app once Ollama lists it. Ollama's
+            // library is machine-wide, like the shared auth file, so every window
+            // gets the refresh — not just the one that ran the download.
+            void scanLocalModels(true)
+              .then(() => broadcastAll("models_change", { local: localStatePayload() }))
+              .catch(() => undefined);
+          })();
         } else {
           state.phase = "error";
           state.error = state.error ?? explainPullFailure(stderrTail);
