@@ -9,13 +9,20 @@ import type { GitHubCI } from "../utils/github-ci.js";
 import type { ProgressManager } from "./progress-manager.js";
 import type { MemoryStore } from "../chat-agents/memory.js";
 import type { JiwaStore } from "../chat-agents/jiwa.js";
-import type { AppPaths, Dictation, LocalEndpointProbe, LocalEndpoint } from "@kleio/core";
+import type {
+  AppPaths,
+  Dictation,
+  KeyCheckResult,
+  LocalEndpointProbe,
+  LocalEndpoint,
+} from "@kleio/core";
 import type { RunClaim } from "../core/run-claim.js";
 import type { WorkflowCommandSpec } from "../core/autopilot-gate.js";
 import type { Provider } from "@kleio/ai";
 import type { AuthStorage } from "../core/auth-storage.js";
 import type { AuthProviderMeta, AuthMethod, AuthMethodMeta } from "../core/auth-providers.js";
 import type { OAuthLoginCallbacks } from "../core/oauth/types.js";
+import type { SignIn } from "./sign-in.js";
 import type { ElicitationBridge } from "../core/mcp/elicitation-bridge.js";
 import type { HfSearchRow } from "../hf-pull.js";
 import type { ServeController } from "../modes/serve-mode.js";
@@ -129,14 +136,32 @@ export interface SessionRouteContext {
       oauthExhaustedUntil?: number;
       priorityNote?: string;
       methodGuidance: AuthMethodMeta[];
+      /**
+       * Set when the provider's API key isn't a plain, confirmed one.
+       * `refused`: the provider refused it mid-chat and it was set aside.
+       */
+      keyState?: "unchecked" | "refused";
+      /** When the set-aside key was refused (ms). */
+      keyRefusedAt?: number;
+      /** Which kind of key was refused, for a provider with more than one. */
+      keyRefusedVariant?: string;
     })[];
     localConnected: boolean;
+    /** The provider this window is signing in to right now, if any. */
+    signIn: string | null;
   }>;
   readonly broadcastAll: (type: string, data: unknown) => void;
-  oauthInFlight: boolean;
-  readonly oauthInFlightProviders: Set<string>;
-  readonly authCallbacks: () => OAuthLoginCallbacks;
-  pendingCode: ((code: string) => void) | null;
+  /** This window's sign-in in progress. */
+  signIn: SignIn | null;
+  /** Every window's sign-in in progress, by provider (daemon-wide). */
+  readonly signIns: Map<string, SignIn>;
+  readonly authCallbacks: (signIn: SignIn) => OAuthLoginCallbacks;
+  /** Ask the provider, for free, whether it knows a key. Never throws. */
+  readonly checkApiKey: (
+    provider: string,
+    key: string,
+    variant?: string,
+  ) => Promise<KeyCheckResult>;
   readonly elicitations: ElicitationBridge;
   readonly localStatePayload: () => {
     endpoints: {

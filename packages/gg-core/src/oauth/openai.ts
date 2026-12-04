@@ -2,6 +2,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import { generatePKCE } from "./pkce.js";
 import { oauthRequestSignal } from "./request-timeout.js";
+import { LoginCancelledError, raceCancel, throwIfCancelled } from "./cancel.js";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "./types.js";
 
 const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -18,6 +19,7 @@ const MAX_PASTE_ATTEMPTS = 3;
 const MIN_RAW_CODE_LENGTH = 10;
 
 export async function loginOpenAI(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials> {
+  throwIfCancelled(callbacks.signal);
   const { verifier, challenge } = await generatePKCE();
   const state = crypto.randomBytes(16).toString("hex");
 
@@ -38,7 +40,7 @@ export async function loginOpenAI(callbacks: OAuthLoginCallbacks): Promise<OAuth
 
   const code = await acquireAuthorizationCode(url.toString(), state, callbacks);
 
-  const creds = await exchangeOpenAICode(code, verifier);
+  const creds = await raceCancel(exchangeOpenAICode(code, verifier), callbacks.signal);
 
   const accountId = getAccountId(creds.accessToken);
   if (!accountId) {
@@ -128,11 +130,22 @@ async function acquireAuthorizationCode(
   callbacks.onStatus("Waiting for browser callback...");
 
   const done = new AbortController();
+  const cancel = callbacks.signal;
+  let onCancel: (() => void) | undefined;
 
   try {
     return await new Promise<string>((resolve, reject) => {
       let serverFailed = false;
       let pasteError: unknown;
+
+      // The caller gave up: end now, so `finally` frees port 1455 at once
+      // instead of holding it until the listener's own two-minute backstop.
+      onCancel = (): void => reject(new LoginCancelledError());
+      if (cancel?.aborted) {
+        onCancel();
+        return;
+      }
+      cancel?.addEventListener("abort", onCancel, { once: true });
 
       // Only when BOTH routes are out is the login actually unrecoverable.
       // Report the paste-side reason: it is the one the operator can act on,
@@ -164,6 +177,7 @@ async function acquireAuthorizationCode(
       });
     });
   } finally {
+    if (onCancel) cancel?.removeEventListener("abort", onCancel);
     // Tear down the losing route: close the listener, cancel the prompt.
     done.abort();
   }
@@ -251,6 +265,9 @@ async function listenForCallback(expectedState: string, signal: AbortSignal): Pr
     // The paste route winning (or a caller giving up) closes the listener.
     const onAbort = (): void => {
       server.close();
+      // An idle keep-alive socket from the browser would otherwise hold the
+      // close back, and the next sign-in could not bind the port.
+      server.closeAllConnections();
     };
     signal.addEventListener("abort", onAbort, { once: true });
 

@@ -2,7 +2,13 @@
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { AuthMethod, AuthProvider, LocalEndpointRow, SidecarEvent } from "../agent";
+import type {
+  AuthMethod,
+  AuthProvider,
+  LocalEndpointRow,
+  LocalModelsState,
+  SidecarEvent,
+} from "../agent";
 import { SettingsHeaderProvider } from "../settings-header";
 import { ProvidersPage } from "./ProvidersPage";
 
@@ -10,10 +16,13 @@ const listeners = vi.hoisted(() => new Set<(e: SidecarEvent) => void>());
 const native = vi.hoisted(() => ({
   authStatusWithError: vi.fn(),
   getLocalModels: vi.fn(),
-  scanLocalModels: vi.fn(async () => ({ endpoints: [] })),
+  scanLocalModels: vi.fn(async (): Promise<LocalModelsState> => ({ endpoints: [] })),
   hfPullStatus: vi.fn(async () => null),
   hfSearch: vi.fn(async () => []),
   hfPull: vi.fn(),
+  openUrl: vi.fn(async () => {}),
+  authRecheckRefusedKey: vi.fn(async () => "accepted"),
+  authRemoveRefusedKey: vi.fn(async () => {}),
 }));
 
 vi.mock("../agent", () => ({
@@ -25,6 +34,12 @@ vi.mock("../agent", () => ({
   },
 }));
 vi.mock("../toast", () => ({ toast: vi.fn() }));
+vi.mock("./useKleioRemote", () => ({
+  useKleioRemote: () => ({
+    status: { active: { host: "mac-mini-1.tail0000.ts.net" } },
+    refresh: async () => {},
+  }),
+}));
 vi.mock("../provider-logos", () => ({ providerLogo: () => undefined }));
 
 const CLOUD: { value: string; label: string; methods: AuthMethod[] }[] = [
@@ -113,7 +128,12 @@ const names = (list: HTMLElement): (string | null)[] =>
     .getAllByRole("button")
     .map((b) => b.getAttribute("aria-label"));
 
-const PRIVATE_LINE =
+/** A private tile's label, found by name: Tinfoil is only sometimes there. */
+const tile = (name: string): string | null | undefined =>
+  names(privateList()).find((label) => label?.startsWith(`${name}:`));
+
+const PRIVATE_LINE = "Inside the ring, models run on your host, so your chats stay yours.";
+const PRIVATE_LINE_WITH_TINFOIL =
   "Inside the ring, models run on your host or in secure hardware, so your chats stay yours.";
 
 beforeEach(() => {
@@ -199,11 +219,12 @@ describe("ProvidersPage", () => {
       if (next)
         expect(el.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
+    // No Tinfoil: the app can't set it up, so it isn't offered until the host has it.
     expect(names(privateList())).toEqual([
-      "Tinfoil: Set up on host",
       "Ollama: No key needed",
       "Hugging Face: Download models",
     ]);
+    expect(privateList().classList.contains("is-two")).toBe(true);
     // The tiles' two section titles and the Recommended badge are gone: the ring says it.
     expect(screen.queryByText("Recommended")).toBeNull();
     expect(screen.queryByText("Cloud providers")).toBeNull();
@@ -213,11 +234,39 @@ describe("ProvidersPage", () => {
     native.authStatusWithError.mockResolvedValue(status());
     await renderPage();
     expect(screen.getByText("Private")).toBeTruthy();
-    // Tinfoil runs in secure hardware that isn't yours.
     expect(document.body.textContent).not.toMatch(/on your hardware/i);
+    expect(document.body.textContent).not.toMatch(/Tinfoil|secure hardware/);
+  });
+
+  it("shows Tinfoil only once the host has a Tinfoil endpoint, running or not", async () => {
+    native.authStatusWithError.mockResolvedValue(status({ anthropic: ["oauth"] }));
+    native.getLocalModels.mockResolvedValue({
+      endpoints: [
+        endpoint({
+          id: "tinfoil",
+          label: "Tinfoil",
+          baseUrl: "http://127.0.0.1:3301/v1",
+          reachable: false,
+        }),
+      ],
+    });
+    await renderPage();
+    expect(names(privateList())).toEqual([
+      "Tinfoil: Not running",
+      "Ollama: No key needed",
+      "Hugging Face: Download models",
+    ]);
+    expect(privateList().classList.contains("is-two")).toBe(false);
+    // Tinfoil runs in secure hardware that isn't yours, and the line says so.
     expect(
       within(privateList()).getByTitle(/^Tinfoil — private AI in secure hardware/),
     ).toBeTruthy();
+    expect(
+      screen.getByText(
+        `${PRIVATE_LINE_WITH_TINFOIL} Outside it, your messages go to the company you picked.`,
+      ),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/on your hardware/i);
   });
 
   it("says what Tinfoil and Ollama are doing on the host, marks them, and counts them as connected", async () => {
@@ -245,7 +294,8 @@ describe("ProvidersPage", () => {
     expect(names(privateList())).toEqual([
       "Tinfoil: 2 models",
       "Ollama: Not running",
-      "Hugging Face: Download models",
+      // Its downloads go into Ollama, which isn't answering.
+      "Hugging Face: Needs Ollama",
     ]);
     expect(screen.getByText("1 connected")).toBeTruthy();
     const marks = within(privateList())
@@ -255,13 +305,46 @@ describe("ProvidersPage", () => {
     expect(marks).toEqual(["pv-dot is-on", "pv-dot", null]);
   });
 
-  it("says Running for a server that answers with no model able to run the agent", async () => {
+  it("says Ollama is running with no models when it answers with none", async () => {
     native.authStatusWithError.mockResolvedValue(status());
     native.getLocalModels.mockResolvedValue({
       endpoints: [endpoint({ id: "ollama", kind: "ollama", models: [] })],
     });
     await renderPage();
-    expect(names(privateList())[1]).toBe("Ollama: Running");
+    expect(tile("Ollama")).toBe("Ollama: Running, no models");
+  });
+
+  it("tells a missing Ollama from a stopped one, as the host found it", async () => {
+    native.authStatusWithError.mockResolvedValue(status());
+    const stopped = endpoint({ id: "ollama", kind: "ollama", reachable: false, models: [] });
+    native.getLocalModels.mockResolvedValue({
+      endpoints: [stopped],
+      ollama: { installed: false },
+    });
+    await renderPage();
+    expect(tile("Ollama")).toBe("Ollama: Not installed");
+    cleanup();
+
+    native.getLocalModels.mockResolvedValue({ endpoints: [stopped], ollama: { installed: true } });
+    await renderPage();
+    expect(tile("Ollama")).toBe("Ollama: Not running");
+    // A download goes into Ollama, so Hugging Face says what it is waiting for.
+    expect(tile("Hugging Face")).toBe("Hugging Face: Needs Ollama");
+    cleanup();
+
+    // Models that can't run the agent still mean Ollama is up.
+    native.getLocalModels.mockResolvedValue({
+      endpoints: [
+        endpoint({
+          id: "ollama",
+          kind: "ollama",
+          models: [{ ...TOOL_MODEL, supportsTools: false }],
+        }),
+      ],
+      ollama: { installed: true },
+    });
+    await renderPage();
+    expect(tile("Ollama")).toBe("Ollama: Running");
   });
 
   it("puts a connected provider outside the ring, with how it is signed in, and not under Add", async () => {
@@ -290,8 +373,103 @@ describe("ProvidersPage", () => {
     expect(screen.getByText("2 connected")).toBeTruthy();
   });
 
-  it("lists every provider under Add when none is connected, and says nothing goes to the cloud", async () => {
+  it("shows a key nobody has confirmed, without counting it as connected", async () => {
+    const list = providers({ anthropic: ["oauth"], glm: ["apikey"] }).map((p) =>
+      p.value === "glm" ? { ...p, keyState: "unchecked" as const } : p,
+    );
+    native.authStatusWithError.mockResolvedValue({ providers: list, error: null });
+    await renderPage();
+
+    const outside = connectedList() as HTMLElement;
+    expect(names(outside)).toEqual([
+      "Anthropic: connected with OAuth. Manage",
+      "Z.AI (GLM): key saved, not checked yet. Manage",
+    ]);
+    expect(within(outside).getByText("Key saved, not checked yet")).toBeTruthy();
+    // On the page, with no "connected" mark, and not in the count.
+    const tiles = within(outside).getAllByRole("button");
+    expect(tiles.map((t) => t.querySelector(".pv-dot")?.classList.contains("is-on"))).toEqual([
+      true,
+      false,
+    ]);
+    expect(screen.getByText("1 connected")).toBeTruthy();
+    // It has a key, so it isn't offered again under Add.
+    expect(names(addSection())).toEqual(["Add xAI (Grok), with OAuth or API key"]);
+  });
+
+  it("counts a provider signed in by account even while its spare key is unconfirmed", async () => {
+    const list = providers({ xai: ["oauth", "apikey"] }).map((p) =>
+      p.value === "xai" ? { ...p, keyState: "unchecked" as const } : p,
+    );
+    native.authStatusWithError.mockResolvedValue({ providers: list, error: null });
+    await renderPage();
+    expect(names(connectedList() as HTMLElement)).toEqual([
+      "xAI (Grok): connected with OAuth and API key. Manage",
+    ]);
+    expect(screen.getByText("1 connected")).toBeTruthy();
+  });
+
+  it("keeps a provider whose key was refused on the page, marked, and out of the count", async () => {
+    const list = providers({ anthropic: ["oauth"] }).map((p) =>
+      p.value === "glm" ? { ...p, keyState: "refused" as const, keyRefusedAt: 1 } : p,
+    );
+    native.authStatusWithError.mockResolvedValue({ providers: list, error: null });
+    await renderPage();
+
+    const outside = connectedList() as HTMLElement;
+    expect(names(outside)).toEqual([
+      "Anthropic: connected with OAuth. Manage",
+      "Z.AI (GLM): key refused. Fix",
+    ]);
+    expect(within(outside).getByText("Key refused")).toBeTruthy();
+    const dots = within(outside)
+      .getAllByRole("button")
+      .map((t) => t.querySelector(".pv-dot")?.className);
+    expect(dots).toEqual(["pv-dot is-on", "pv-dot is-fault"]);
+    expect(screen.getByText("1 connected")).toBeTruthy();
+    // It is theirs already: not offered again under Add.
+    expect(names(addSection())).toEqual(["Add xAI (Grok), with OAuth or API key"]);
+
+    // The tile opens that provider's window, on the refused key.
+    fireEvent.click(within(outside).getByRole("button", { name: "Z.AI (GLM): key refused. Fix" }));
+    expect(screen.getByRole("group", { name: "Refused API key" })).toBeTruthy();
+  });
+
+  it("leaves a provider that is still signed in by account as connected, refused key or not", async () => {
+    const list = providers({ xai: ["oauth"] }).map((p) =>
+      p.value === "xai" ? { ...p, keyState: "refused" as const, keyRefusedAt: 1 } : p,
+    );
+    native.authStatusWithError.mockResolvedValue({ providers: list, error: null });
+    await renderPage();
+    expect(names(connectedList() as HTMLElement)).toEqual([
+      "xAI (Grok): connected with OAuth. Manage",
+    ]);
+    expect(screen.getByText("1 connected")).toBeTruthy();
+  });
+
+  it("opens the asked-for provider's window once the list is read, and says it did", async () => {
+    const list = providers({}).map((p) =>
+      p.value === "glm" ? { ...p, keyState: "refused" as const, keyRefusedAt: 1 } : p,
+    );
+    native.authStatusWithError.mockResolvedValue({ providers: list, error: null });
+    const onProviderOpened = vi.fn();
+    await act(async () => {
+      render(
+        <SettingsHeaderProvider slots={{ status: null, actions: null }}>
+          <ProvidersPage openProvider="glm" onProviderOpened={onProviderOpened} />
+        </SettingsHeaderProvider>,
+      );
+    });
+    expect(screen.getByRole("dialog", { name: "Connect Z.AI (GLM)" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Refused API key" })).toBeTruthy();
+    expect(onProviderOpened).toHaveBeenCalledTimes(1);
+  });
+
+  it("says nothing goes to the cloud while only a private model is in use", async () => {
     native.authStatusWithError.mockResolvedValue(status());
+    native.getLocalModels.mockResolvedValue({
+      endpoints: [endpoint({ id: "ollama", kind: "ollama", models: [TOOL_MODEL] })],
+    });
     await renderPage();
     expect(names(addSection())).toEqual([
       "Add Anthropic, with OAuth",
@@ -321,8 +499,10 @@ describe("ProvidersPage", () => {
   it("says it is checking until the list is read, and claims nothing about the cloud meanwhile", async () => {
     native.authStatusWithError.mockReturnValue(new Promise(() => {}));
     await renderPage();
-    expect(within(addSection()).getByText("Checking providers…")).toBeTruthy();
-    expect(screen.getByText(PRIVATE_LINE)).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("Checking providers…");
+    // Neither layout is drawn until it is known which one it is.
+    expect(screen.queryByRole("list", { name: "Private models" })).toBeNull();
+    expect(screen.queryByText(/Inside the ring|Private models run on/)).toBeNull();
     expect(screen.queryByText(/connected$/)).toBeNull();
   });
 
@@ -338,7 +518,7 @@ describe("ProvidersPage", () => {
     );
     // Marked as a fault, so it doesn't read as ordinary copy.
     expect(screen.getByRole("status").classList.contains("is-fault")).toBe(true);
-    expect(names(privateList())).toHaveLength(3);
+    expect(names(privateList())).toHaveLength(2);
     // The list couldn't be read, so it doesn't claim nothing goes to the cloud.
     expect(screen.getByText(PRIVATE_LINE)).toBeTruthy();
     expect(screen.queryByText(/Nothing goes to a cloud provider yet/)).toBeNull();
@@ -378,13 +558,136 @@ describe("ProvidersPage", () => {
     expect(document.activeElement).toBe(local);
     const hub = screen.getByRole("button", { name: /^Hugging Face/ });
     hub.focus();
+    // The download form looks for Ollama when it opens; here it is running.
+    native.scanLocalModels.mockResolvedValueOnce({
+      endpoints: [endpoint({ id: "ollama", kind: "ollama", custom: false })],
+    });
     fireEvent.click(hub);
     await screen.findByRole("combobox", { name: "Search Hugging Face models" });
+    expect(native.scanLocalModels).toHaveBeenCalledTimes(2);
     // The dialog's Escape listener attaches in the same effect pass as its status read.
     await waitFor(() => expect(native.hfPullStatus).toHaveBeenCalledTimes(1));
     expect(native.hfPull).not.toHaveBeenCalled();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(hub);
+  });
+});
+
+describe("ProvidersPage on a first run, with nothing connected", () => {
+  const withKeyPages = (): AuthProvider[] =>
+    providers({}).map((p) =>
+      p.value === "glm"
+        ? { ...p, apiKeyLabel: "Z.AI", apiKeyUrl: "https://z.ai/manage-apikey/apikey-list" }
+        : p,
+    );
+  const section = (name: string): HTMLElement => screen.getByRole("region", { name });
+  const QUICK = "Quickest: sign in with an account you have";
+  const KEYS = "Or paste an API key";
+
+  it("leads with sign-in, then keys, and puts the Private ring last", async () => {
+    native.authStatusWithError.mockResolvedValue({ providers: withKeyPages(), error: null });
+    await renderPage();
+
+    const caption = screen.getByText(
+      "Private models run on mac-mini-1 with Ollama. Set it up when you want to.",
+    );
+    const order = [section(QUICK), section(KEYS), privateList(), caption];
+    for (const [i, el] of order.entries()) {
+      const next = order[i + 1];
+      if (next)
+        expect(el.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    // Every provider with a sign-in, then every provider that takes a key.
+    expect(names(section(QUICK))).toEqual(["Sign in to Anthropic", "Sign in to xAI (Grok)"]);
+    expect(within(section(QUICK)).getByText(/Your browser opens, and Kleio finishes/)).toBeTruthy();
+    expect(names(section(KEYS))).toEqual([
+      "Paste a xAI (Grok) API key",
+      "Paste a Z.AI API key",
+      "Get a key from Z.AI",
+    ]);
+    // The ring holds Ollama and Hugging Face as they are, and no Tinfoil.
+    expect(names(privateList())).toEqual([
+      "Ollama: No key needed",
+      "Hugging Face: Download models",
+    ]);
+    // Nothing is badged, and the everyday page's parts aren't here.
+    expect(screen.queryByText("Recommended")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Add a provider" })).toBeNull();
+    expect(screen.queryByText(/^Inside the ring/)).toBeNull();
+    expect(screen.getByText("0 connected")).toBeTruthy();
+  });
+
+  it("opens a sign-in row on the sign-in and a key row on the key form", async () => {
+    native.authStatusWithError.mockResolvedValue({ providers: withKeyPages(), error: null });
+    await renderPage();
+
+    // xAI takes both: each row goes straight to its own way in, not the comparison.
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to xAI (Grok)" }));
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+    expect(screen.queryByPlaceholderText("Paste your API key")).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "Close" })[0]!);
+
+    fireEvent.click(screen.getByRole("button", { name: "Paste a xAI (Grok) API key" }));
+    expect(screen.getByPlaceholderText("Paste your API key")).toBeTruthy();
+    // Back still reaches the comparison.
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.queryByPlaceholderText("Paste your API key")).toBeNull();
+  });
+
+  it("opens the provider's key page in the browser from Get a key", async () => {
+    native.authStatusWithError.mockResolvedValue({ providers: withKeyPages(), error: null });
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Get a key from Z.AI" }));
+    expect(native.openUrl.mock.calls).toEqual([["https://z.ai/manage-apikey/apikey-list"]]);
+    // The link is not the row: no window opened.
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("goes back to the ring-first page once anything is connected", async () => {
+    native.authStatusWithError.mockResolvedValue({ providers: withKeyPages(), error: null });
+    await renderPage();
+    expect(section(QUICK)).toBeTruthy();
+
+    native.authStatusWithError.mockResolvedValue(status({ glm: ["apikey"] }));
+    await act(async () => {
+      for (const fn of [...listeners]) fn({ type: "auth_change", data: {} } as SidecarEvent);
+    });
+    await waitFor(() => expect(screen.queryByRole("region", { name: QUICK })).toBeNull());
+    expect(addSection()).toBeTruthy();
+    expect(screen.getByText(/^Inside the ring/)).toBeTruthy();
+  });
+
+  it("is not a first run while a private model is running, or a key was refused", async () => {
+    native.authStatusWithError.mockResolvedValue(status());
+    native.getLocalModels.mockResolvedValue({
+      endpoints: [endpoint({ id: "ollama", kind: "ollama", models: [TOOL_MODEL] })],
+    });
+    await renderPage();
+    expect(screen.queryByRole("region", { name: QUICK })).toBeNull();
+    cleanup();
+
+    native.getLocalModels.mockResolvedValue({ endpoints: [] });
+    native.authStatusWithError.mockResolvedValue({
+      providers: providers({}).map((p) =>
+        p.value === "glm" ? { ...p, keyState: "refused" as const, keyRefusedAt: 1 } : p,
+      ),
+      error: null,
+    });
+    await renderPage();
+    expect(screen.queryByRole("region", { name: QUICK })).toBeNull();
+    expect(names(connectedList() as HTMLElement)).toEqual(["Z.AI (GLM): key refused. Fix"]);
+  });
+
+  it("keeps the fault, not the first-run page, when the host can't be read", async () => {
+    native.authStatusWithError.mockResolvedValue({
+      providers: [],
+      error: "Still connecting to your host — try again in a moment.",
+    });
+    await renderPage();
+    expect(screen.queryByRole("region", { name: QUICK })).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe(
+      "Still connecting to your host — try again in a moment.",
+    );
   });
 });

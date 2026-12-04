@@ -3,6 +3,12 @@ import { readFileSync } from "node:fs";
 import crypto from "node:crypto";
 import { getAppPaths } from "./paths.js";
 import type { OAuthCredentials } from "./oauth/types.js";
+import {
+  checkApiKey,
+  hasKeyCheck,
+  type KeyCheckOptions,
+  type KeyCheckResult,
+} from "./key-check.js";
 import { refreshAnthropicToken } from "./oauth/anthropic.js";
 import { refreshOpenAIToken } from "./oauth/openai.js";
 import { refreshGeminiToken } from "./oauth/gemini.js";
@@ -139,6 +145,31 @@ export const GEMINI_API_KEY_BASE_URL = "https://generativelanguage.googleapis.co
  * local-models.ts.
  */
 export const LOCAL_AUTH_KEY_PREFIX = "local:";
+
+/**
+ * Where an API key the provider refused is kept: `refused:<storage key>`.
+ * Nothing resolves this name, so the key is never sent again by itself and the
+ * provider reads as signed out, but the key is still on file to check again.
+ * A 401 doesn't prove a key is dead (a regional key sent to the wrong cluster,
+ * a provider fault, a paused account), and most providers show a key only once.
+ */
+export const REFUSED_KEY_PREFIX = "refused:";
+
+export function refusedStorageKey(storageKey: string): string {
+  return `${REFUSED_KEY_PREFIX}${storageKey}`;
+}
+
+/** What is known about a set-aside key. Never the key itself. */
+export interface RefusedKeyInfo {
+  refusedAt: number;
+  status?: number;
+}
+
+/**
+ * `no_check`: the provider has no free check, so only using the key can tell.
+ * `missing`: nothing is set aside under that name.
+ */
+export type RefusedKeyRecheck = "accepted" | "refused" | "unknown" | "no_check" | "missing";
 
 /** A century — local endpoints have no token lifetime, so never expire them. */
 const LOCAL_CREDENTIAL_LIFETIME_MS = 100 * 365 * 24 * 60 * 60 * 1000;
@@ -277,10 +308,10 @@ export class AuthStorage {
     return this.filePath;
   }
 
-  /** List provider keys with stored credentials. */
+  /** List provider keys with stored credentials. Set-aside (refused) keys are not listed. */
   async listProviders(): Promise<string[]> {
     await this.ensureFresh();
-    return Object.keys(this.data);
+    return Object.keys(this.data).filter((key) => !key.startsWith(REFUSED_KEY_PREFIX));
   }
 
   /** True if credentials exist for `provider`. */
@@ -524,6 +555,8 @@ export class AuthStorage {
   async setCredentials(provider: string, creds: OAuthCredentials): Promise<void> {
     await this.mutateLatest((latest) => {
       latest[provider] = creds;
+      // A new key replaces the one that was set aside.
+      delete latest[refusedStorageKey(provider)];
     });
   }
 
@@ -547,16 +580,119 @@ export class AuthStorage {
     return baseUrl;
   }
 
-  // Keeps local-endpoint keys: they're the user's own config, and a 401 there is often a busy gateway.
-  async clearRejectedApiKey(storageKey: string): Promise<boolean> {
-    if (storageKey.startsWith(LOCAL_AUTH_KEY_PREFIX)) return false;
-    await this.clearCredentials(storageKey);
-    return true;
+  /**
+   * The key under `storageKey` just served a reply: drop its `unchecked` mark.
+   * True when a mark was cleared. Costs one stat when there is none.
+   */
+  async confirmKeyWorks(storageKey: string): Promise<boolean> {
+    await this.ensureFresh();
+    if (!this.data[storageKey]?.unchecked) return false;
+    let cleared = false;
+    await this.mutateLatest((latest) => {
+      const creds = latest[storageKey];
+      if (!creds?.unchecked) return;
+      delete creds.unchecked;
+      cleared = true;
+    });
+    return cleared;
   }
 
+  /**
+   * The provider refused the key under `storageKey`: move it to
+   * `refused:<storageKey>` with the time and status, instead of deleting it.
+   * True when a key was moved. With `rejectedToken`, a key another window has
+   * replaced since is left alone.
+   */
+  // Keeps local-endpoint keys: they're the user's own config, and a 401 there is often a busy gateway.
+  async setAsideRejectedApiKey(
+    storageKey: string,
+    options: { status?: number; rejectedToken?: string } = {},
+  ): Promise<boolean> {
+    if (storageKey.startsWith(LOCAL_AUTH_KEY_PREFIX)) return false;
+    if (storageKey.startsWith(REFUSED_KEY_PREFIX)) return false;
+    let moved = false;
+    await this.mutateLatest((latest) => {
+      const creds = latest[storageKey];
+      if (!creds) return;
+      if (options.rejectedToken !== undefined && creds.accessToken !== options.rejectedToken) {
+        return;
+      }
+      const aside: OAuthCredentials = { ...creds, refusedAt: Date.now() };
+      delete aside.unchecked;
+      if (options.status !== undefined) aside.refusedStatus = options.status;
+      latest[refusedStorageKey(storageKey)] = aside;
+      delete latest[storageKey];
+      moved = true;
+    });
+    return moved;
+  }
+
+  /** When and how the key set aside under `storageKey` was refused, if one is. */
+  async refusedKey(storageKey: string): Promise<RefusedKeyInfo | undefined> {
+    await this.ensureFresh();
+    const aside = this.data[refusedStorageKey(storageKey)];
+    if (!aside) return undefined;
+    return {
+      refusedAt: aside.refusedAt ?? 0,
+      ...(aside.refusedStatus !== undefined ? { status: aside.refusedStatus } : {}),
+    };
+  }
+
+  /**
+   * Ask the provider about a set-aside key again. Only `accepted` puts it back
+   * in use; any other answer leaves it set aside.
+   */
+  async recheckRefusedKey(
+    storageKey: string,
+    options: KeyCheckOptions & {
+      /** Replaces the call to the provider (a host that must not call out). */
+      check?: (storageKey: string, key: string) => Promise<KeyCheckResult>;
+    } = {},
+  ): Promise<RefusedKeyRecheck> {
+    await this.ensureFresh();
+    const aside = this.data[refusedStorageKey(storageKey)];
+    if (!aside) return "missing";
+    if (!hasKeyCheck(storageKey)) return "no_check";
+    const result = options.check
+      ? await options.check(storageKey, aside.accessToken)
+      : await checkApiKey(storageKey, aside.accessToken, undefined, options);
+    if (result.verdict !== "accepted") return result.verdict;
+    let restored = false;
+    await this.mutateLatest((latest) => {
+      const current = latest[refusedStorageKey(storageKey)];
+      // Replaced or removed while the provider was being asked: nothing to put back.
+      if (!current || current.accessToken !== aside.accessToken) return;
+      delete latest[refusedStorageKey(storageKey)];
+      restored = true;
+      // A key saved meanwhile is the one in use; it is never overwritten.
+      if (latest[storageKey]) return;
+      const back: OAuthCredentials = { ...current };
+      delete back.refusedAt;
+      delete back.refusedStatus;
+      if (result.baseUrl) back.baseUrl = result.baseUrl;
+      latest[storageKey] = back;
+    });
+    return restored ? "accepted" : "missing";
+  }
+
+  /** Delete the key set aside under `storageKey`. True when there was one. */
+  async removeRefusedKey(storageKey: string): Promise<boolean> {
+    await this.ensureFresh();
+    if (!this.data[refusedStorageKey(storageKey)]) return false;
+    let removed = false;
+    await this.mutateLatest((latest) => {
+      if (!latest[refusedStorageKey(storageKey)]) return;
+      delete latest[refusedStorageKey(storageKey)];
+      removed = true;
+    });
+    return removed;
+  }
+
+  /** Also removes a key set aside under the same name: disconnecting leaves nothing on file. */
   async clearCredentials(provider: string): Promise<void> {
     await this.mutateLatest((latest) => {
       delete latest[provider];
+      delete latest[refusedStorageKey(provider)];
     });
   }
 

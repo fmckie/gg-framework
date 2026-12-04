@@ -37,6 +37,8 @@ async function startDaemon(): Promise<void> {
       USERPROFILE: tmpHome,
       GG_APP_CWD: tmpProject,
       GG_APP_PORT: "0",
+      // This suite saves a made-up key: never ask a real provider about it.
+      GG_APP_KEY_CHECK: "off",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LoginCancelledError } from "./cancel.js";
 import {
   grokCliBaseUrl,
   grokCliHeaders,
@@ -141,6 +142,33 @@ describe("loginXai (device code flow)", () => {
     // Without offline_access xAI issues no refresh token and the login dies in
     // minutes, so assert the scope is requested.
     expect(deviceBody).toContain("offline_access");
+  });
+
+  it("stops polling at once when the signal aborts", async () => {
+    const fetchMock = vi.fn(async (url: string | URL) =>
+      String(url).endsWith("/oauth2/device/code")
+        ? jsonResponse({
+            device_code: "dev-code",
+            user_code: "ABCD-1234",
+            verification_uri: "https://x.ai/device",
+            // A long gap between polls: cancel must not wait it out.
+            interval: 30,
+          })
+        : jsonResponse({ error: "authorization_pending" }, 400),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const controller = new AbortController();
+    const cb = { ...callbacks(), signal: controller.signal };
+
+    const started = Date.now();
+    const login = loginXai(cb);
+    await vi.waitFor(() => expect(cb.onOpenUrl).toHaveBeenCalled());
+    controller.abort();
+
+    await expect(login).rejects.toBeInstanceOf(LoginCancelledError);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    // Only the device-code request went out: no token poll after the cancel.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("uses the server's expires_in as the poll deadline", async () => {

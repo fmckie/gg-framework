@@ -64,3 +64,53 @@ describe("hidden providers", () => {
     expect(AUTH_PROVIDERS.map((p) => p.value)).toContain("anthropic");
   });
 });
+
+describe("where an API key comes from", () => {
+  // The site each provider's key page must be on: a link in the key form
+  // opens it in the browser, so it can never point anywhere else.
+  const SITE: Record<string, string> = {
+    xai: "x.ai",
+    moonshot: "kimi.ai",
+    glm: "z.ai",
+    minimax: "minimax.io",
+    xiaomi: "xiaomimimo.com",
+    deepseek: "deepseek.com",
+    sakana: "sakana.ai",
+    openrouter: "openrouter.ai",
+    huggingface: "huggingface.co",
+  };
+  const onSite = (url: string | undefined, site: string): boolean => {
+    if (!url) return false;
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === "https:" &&
+      (parsed.hostname === site || parsed.hostname.endsWith(`.${site}`))
+    );
+  };
+
+  it("gives every listed key provider an https page on its own site", () => {
+    // AUTH_PROVIDERS is the listed ones: hidden providers are already left out.
+    const keyProviders = AUTH_PROVIDERS.filter((p) => p.methods.includes("apikey"));
+    expect(keyProviders.map((p) => p.value).sort()).toEqual(Object.keys(SITE).sort());
+    for (const p of keyProviders) {
+      expect(onSite(p.apiKeyUrl, SITE[p.value]!), `${p.value}: ${p.apiKeyUrl}`).toBe(true);
+      for (const v of p.apiKeyVariants ?? []) {
+        expect(onSite(v.apiKeyUrl, SITE[p.value]!), `${v.key}: ${v.apiKeyUrl}`).toBe(true);
+      }
+    }
+  });
+
+  it("sends each kind of Xiaomi key to its own page", () => {
+    const xiaomi = AUTH_PROVIDERS.find((p) => p.value === "xiaomi");
+    expect(xiaomi?.apiKeyVariants?.map((v) => v.apiKeyUrl)).toEqual([
+      "https://platform.xiaomimimo.com/console/plan-manage",
+      "https://platform.xiaomimimo.com/console/api-keys",
+    ]);
+  });
+
+  it("names no page for a provider that only signs in by account", () => {
+    for (const p of AUTH_PROVIDERS.filter((x) => !x.methods.includes("apikey"))) {
+      expect(p.apiKeyUrl).toBeUndefined();
+    }
+  });
+});

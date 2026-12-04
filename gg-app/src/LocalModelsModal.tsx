@@ -10,11 +10,18 @@ import {
   scanLocalModels,
   type LocalEndpointRow,
   type LocalModelRow,
+  type LocalModelsState,
 } from "./agent";
+import { LINK_STYLE, OllamaNotice } from "./OllamaNotice";
+import { ollamaState, ollamaWords } from "./ollama-state";
 import { toast } from "./toast";
 
 interface Props {
   onClose: () => void;
+  /** The host Ollama runs on, as people know it ("this Mac", "mac-mini"). */
+  hostLabel?: string;
+  /** Opens the Hugging Face window, where a model is found and downloaded. */
+  onFindModel?: () => void;
 }
 
 function formatContext(tokens: number): string {
@@ -79,8 +86,13 @@ function modelTooltip(model: LocalModelRow, endpointLabel: string): string {
  * come from the server rather than from guesses, so a model that can't call
  * tools is flagged here instead of failing on the first prompt.
  */
-export function LocalModelsModal({ onClose }: Props): React.ReactElement {
-  const [endpoints, setEndpoints] = useState<LocalEndpointRow[]>([]);
+export function LocalModelsModal({
+  onClose,
+  hostLabel = "your host",
+  onFindModel,
+}: Props): React.ReactElement {
+  const [local, setLocal] = useState<LocalModelsState>({ endpoints: [] });
+  const endpoints = local.endpoints;
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
@@ -97,12 +109,12 @@ export function LocalModelsModal({ onClose }: Props): React.ReactElement {
     void getLocalModels()
       .then((state) => {
         if (cancelled) return;
-        setEndpoints(state.endpoints);
+        setLocal(state);
         setLoading(false);
         return scanLocalModels();
       })
       .then((state) => {
-        if (!cancelled && state) setEndpoints(state.endpoints);
+        if (!cancelled && state) setLocal(state);
       })
       .catch(() => {
         if (!cancelled) setLoading(false);
@@ -116,11 +128,12 @@ export function LocalModelsModal({ onClose }: Props): React.ReactElement {
     setScanning(true);
     try {
       const state = await scanLocalModels();
-      setEndpoints(state.endpoints);
+      setLocal(state);
       const found = state.endpoints.reduce((total, e) => total + e.models.length, 0);
+      // With nothing found, say what Ollama is doing, in the window's own words.
       toast(
         found === 0
-          ? "No models found. Start your local server and scan again, or add an endpoint."
+          ? (ollamaWords(ollamaState(state), hostLabel) ?? "No models found.")
           : `Found ${found} local model${found === 1 ? "" : "s"}.`,
         found === 0 ? "warning" : "success",
       );
@@ -129,7 +142,7 @@ export function LocalModelsModal({ onClose }: Props): React.ReactElement {
     } finally {
       setScanning(false);
     }
-  }, []);
+  }, [hostLabel]);
 
   async function add(): Promise<void> {
     if (busy) return;
@@ -137,7 +150,7 @@ export function LocalModelsModal({ onClose }: Props): React.ReactElement {
     setAddError(null);
     try {
       const state = await addLocalEndpoint(url, label.trim() || undefined, apiKey || undefined);
-      setEndpoints(state.endpoints);
+      setLocal(state);
       setUrl("");
       setLabel("");
       setApiKey("");
@@ -153,7 +166,7 @@ export function LocalModelsModal({ onClose }: Props): React.ReactElement {
   async function remove(endpoint: LocalEndpointRow): Promise<void> {
     try {
       const state = await removeLocalEndpoint(endpoint.id);
-      setEndpoints(state.endpoints);
+      setLocal(state);
       toast(`Removed "${endpoint.label}".`, "success");
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), "error");
@@ -161,16 +174,37 @@ export function LocalModelsModal({ onClose }: Props): React.ReactElement {
   }
 
   const totalModels = endpoints.reduce((total, e) => total + e.models.length, 0);
+  const ollama = ollamaState(local);
+  const ollamaLine = ollamaWords(ollama, hostLabel);
 
   return (
     <Modal title="Local models" onClose={onClose}>
       {/* The "nothing found" line belongs with the instruction that fixes it,
           above the endpoint rows — not stranded at the bottom of a scroll area
           the user has to reach to learn why the list looks empty. */}
-      {!loading && totalModels === 0 && (
-        <div className="mcp-empty" style={{ color: theme.textMuted, marginBottom: 6 }}>
-          No models yet. Start Ollama and scan, add an endpoint for LM Studio or any other server,
-          or download one from the Hugging Face tile.
+      {!loading && totalModels === 0 && ollamaLine && (
+        <div
+          className="mcp-empty"
+          role="status"
+          style={{ color: theme.textMuted, marginBottom: 6 }}
+        >
+          <OllamaNotice state={ollama} hostLabel={hostLabel} />
+          {ollama === "empty" && onFindModel && (
+            <>
+              {" "}
+              <button
+                type="button"
+                className="link-btn"
+                style={{ ...LINK_STYLE, color: theme.accent }}
+                onClick={onFindModel}
+              >
+                Find a model
+              </button>
+            </>
+          )}
+          <div style={{ marginTop: 6 }}>
+            Using LM Studio or another server instead? Add an endpoint.
+          </div>
         </div>
       )}
 
@@ -194,7 +228,9 @@ export function LocalModelsModal({ onClose }: Props): React.ReactElement {
                 <span className="mcp-meta" style={{ color: theme.textDim }}>
                   {endpoint.reachable
                     ? `${endpoint.models.length} model${endpoint.models.length === 1 ? "" : "s"}`
-                    : (endpoint.reason ?? "not running")}
+                    : endpoint.kind === "ollama" && ollama === "missing"
+                      ? "not installed"
+                      : (endpoint.reason ?? "not running")}
                 </span>
                 {endpoint.custom && (
                   <button
@@ -274,16 +310,19 @@ export function LocalModelsModal({ onClose }: Props): React.ReactElement {
           )}
         </>
       ) : (
-        <div className="modal-hint" style={{ color: theme.textDim, marginTop: 12 }}>
-          {smallOllamaContext(endpoints) && (
-            <>
-              Ollama is running these with a small context. Raise Context length in Ollama’s
-              settings, then pick the model again.{" "}
-            </>
-          )}
-          Pick a model from the model menu in a session. No tool calling = can’t run the agent. “?”
-          context = not known until the model loads.
-        </div>
+        // Only about the models listed: with none, there is nothing to explain.
+        totalModels > 0 && (
+          <div className="modal-hint" style={{ color: theme.textDim, marginTop: 12 }}>
+            {smallOllamaContext(endpoints) && (
+              <>
+                Ollama is running these with a small context. Raise Context length in Ollama’s
+                settings, then pick the model again.{" "}
+              </>
+            )}
+            Pick a model from the model menu in a chat. A model marked “no tool calling” can’t run
+            Kleio’s tools. A “?” after the context size means it isn’t known until the model loads.
+          </div>
+        )
       )}
 
       <div className="modal-actions">
@@ -314,10 +353,10 @@ export function LocalModelsModal({ onClose }: Props): React.ReactElement {
               className="modal-btn primary"
               disabled={scanning}
               onClick={() => void scan()}
-              title="Re-check every local endpoint"
+              title="Look again for Ollama and every added endpoint"
             >
               <ArrowsClockwiseIcon size={13} style={{ marginRight: 6, verticalAlign: "-2px" }} />
-              {scanning ? "Scanning\u2026" : "Scan"}
+              {scanning ? "Checking\u2026" : "Check again"}
             </button>
           </>
         )}

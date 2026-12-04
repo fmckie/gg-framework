@@ -149,7 +149,8 @@ export async function runLogout(provider?: SupportedAuthProvider): Promise<void>
     return;
   }
   const providers = await storage.listProviders();
-  for (const p of providers) await storage.clearCredentials(p);
+  // Not one by one: a key set aside as refused isn't listed, and must go too.
+  await storage.clearAll();
   process.stdout.write(orange(`✓ Cleared all credentials (${providers.length})\n`));
 }
 

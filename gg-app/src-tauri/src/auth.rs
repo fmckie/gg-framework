@@ -30,6 +30,8 @@ pub(crate) struct ApiKeyVariant {
     pub(crate) label: &'static str,
     /// Base URL stored alongside this variant's credential.
     pub(crate) base_url: Option<&'static str>,
+    /// Where this kind of key is made, when it has its own page.
+    pub(crate) api_key_url: Option<&'static str>,
 }
 
 /// Guidance for one auth method — what it bills against and when to pick it.
@@ -71,6 +73,9 @@ pub(crate) struct ProviderMeta {
     /// Custom API base URL stored alongside an API-key credential. Used as the
     /// default when `api_key_variants` is empty.
     pub(crate) api_key_base_url: Option<&'static str>,
+    /// The provider's own page where an API key is made (https), for the key
+    /// form's "Get a key" link. Mirrors `apiKeyUrl` in gg-core's auth-providers.ts.
+    pub(crate) api_key_url: Option<&'static str>,
     /// When a provider's API-key auth splits across multiple endpoints, the
     /// choices to present (first = default). Empty for every single-credential
     /// provider.
@@ -96,6 +101,7 @@ pub(crate) const AUTH_PROVIDERS: &[ProviderMeta] = &[
         method_details: &[],
         api_key_label: None,
         api_key_base_url: None,
+        api_key_url: None,
         api_key_variants: &[],
     },
     ProviderMeta {
@@ -109,6 +115,7 @@ pub(crate) const AUTH_PROVIDERS: &[ProviderMeta] = &[
         method_details: &[],
         api_key_label: None,
         api_key_base_url: None,
+        api_key_url: None,
         api_key_variants: &[],
     },
     ProviderMeta {
@@ -140,10 +147,12 @@ pub(crate) const AUTH_PROVIDERS: &[ProviderMeta] = &[
         ],
         api_key_label: Some("Gemini"),
         api_key_base_url: Some("https://generativelanguage.googleapis.com/v1beta"),
+        api_key_url: None,
         api_key_variants: &[ApiKeyVariant {
             key: "gemini-api",
             label: "Google AI Studio",
             base_url: Some("https://generativelanguage.googleapis.com/v1beta"),
+            api_key_url: None,
         }],
     },
     ProviderMeta {
@@ -171,6 +180,7 @@ pub(crate) const AUTH_PROVIDERS: &[ProviderMeta] = &[
         ],
         api_key_label: Some("xAI"),
         api_key_base_url: None,
+        api_key_url: Some("https://console.x.ai/team/default/api-keys"),
         api_key_variants: &[],
     },
     ProviderMeta {
@@ -198,6 +208,7 @@ pub(crate) const AUTH_PROVIDERS: &[ProviderMeta] = &[
         ],
         api_key_label: Some("Moonshot"),
         api_key_base_url: None,
+        api_key_url: Some("https://platform.kimi.ai/console/api-keys"),
         api_key_variants: &[],
     },
     ProviderMeta {
@@ -210,6 +221,7 @@ pub(crate) const AUTH_PROVIDERS: &[ProviderMeta] = &[
         method_details: &[],
         api_key_label: Some("Z.AI"),
         api_key_base_url: None,
+        api_key_url: Some("https://z.ai/manage-apikey/apikey-list"),
         api_key_variants: &[],
     },
     ProviderMeta {
@@ -222,6 +234,7 @@ pub(crate) const AUTH_PROVIDERS: &[ProviderMeta] = &[
         method_details: &[],
         api_key_label: Some("MiniMax"),
         api_key_base_url: None,
+        api_key_url: Some("https://platform.minimax.io/console/keys"),
         api_key_variants: &[],
     },
     ProviderMeta {
@@ -235,16 +248,19 @@ pub(crate) const AUTH_PROVIDERS: &[ProviderMeta] = &[
         method_details: &[],
         api_key_label: Some("Xiaomi MiMo"),
         api_key_base_url: Some("https://token-plan-sgp.xiaomimimo.com/v1"),
+        api_key_url: Some("https://platform.xiaomimimo.com/console/plan-manage"),
         api_key_variants: &[
             ApiKeyVariant {
                 key: "xiaomi",
                 label: "Token Plan",
                 base_url: Some("https://token-plan-sgp.xiaomimimo.com/v1"),
+                api_key_url: Some("https://platform.xiaomimimo.com/console/plan-manage"),
             },
             ApiKeyVariant {
                 key: "xiaomi-credits",
                 label: "API Credits (required for UltraSpeed)",
                 base_url: Some("https://api.xiaomimimo.com/v1"),
+                api_key_url: Some("https://platform.xiaomimimo.com/console/api-keys"),
             },
         ],
     },
@@ -258,6 +274,7 @@ pub(crate) const AUTH_PROVIDERS: &[ProviderMeta] = &[
         method_details: &[],
         api_key_label: Some("DeepSeek"),
         api_key_base_url: None,
+        api_key_url: Some("https://platform.deepseek.com/api_keys"),
         api_key_variants: &[],
     },
     ProviderMeta {
@@ -270,6 +287,7 @@ pub(crate) const AUTH_PROVIDERS: &[ProviderMeta] = &[
         method_details: &[],
         api_key_label: Some("Sakana"),
         api_key_base_url: None,
+        api_key_url: Some("https://console.sakana.ai"),
         api_key_variants: &[],
     },
     ProviderMeta {
@@ -282,6 +300,20 @@ pub(crate) const AUTH_PROVIDERS: &[ProviderMeta] = &[
         method_details: &[],
         api_key_label: Some("OpenRouter"),
         api_key_base_url: None,
+        api_key_url: Some("https://openrouter.ai/settings/keys"),
+        api_key_variants: &[],
+    },
+    ProviderMeta {
+        value: "huggingface",
+        label: "Hugging Face",
+        description: "Qwen3 Coder 480B, GPT-OSS 120B",
+        methods: &["apikey"],
+        oauth_key: None,
+        oauth_label: None,
+        method_details: &[],
+        api_key_label: Some("Hugging Face"),
+        api_key_base_url: None,
+        api_key_url: Some("https://huggingface.co/settings/tokens"),
         api_key_variants: &[],
     },
 ];
@@ -490,16 +522,23 @@ pub(crate) fn auth_status_snapshot(creds: Option<&serde_json::Value>) -> serde_j
             if let Some(u) = p.api_key_base_url {
                 obj["apiKeyBaseUrl"] = serde_json::json!(u);
             }
+            if let Some(u) = p.api_key_url {
+                obj["apiKeyUrl"] = serde_json::json!(u);
+            }
             if !p.api_key_variants.is_empty() {
                 let variants: Vec<serde_json::Value> = p
                     .api_key_variants
                     .iter()
                     .map(|v| {
-                        serde_json::json!({
+                        let mut variant = serde_json::json!({
                             "key": v.key,
                             "label": v.label,
                             "baseUrl": v.base_url,
-                        })
+                        });
+                        if let Some(u) = v.api_key_url {
+                            variant["apiKeyUrl"] = serde_json::json!(u);
+                        }
+                        variant
                     })
                     .collect();
                 obj["apiKeyVariants"] = serde_json::json!(variants);
@@ -623,8 +662,16 @@ pub(crate) fn apply_apikey(
             provider.to_string(),
             apikey_credential_json(key, base_url, now_ms),
         );
+        // A new key replaces one the host set aside as refused.
+        map.remove(&refused_key(provider));
     }
     serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
+}
+
+/// Where the host keeps an API key the provider refused (`refused:<key>`).
+/// Mirrors `refusedStorageKey` in gg-core's auth-storage.ts.
+fn refused_key(storage_key: &str) -> String {
+    format!("refused:{storage_key}")
 }
 
 /// Pure: remove a provider's credential(s) from the existing auth.json text.
@@ -668,9 +715,12 @@ pub(crate) fn apply_logout(
             if !(oauth_under_provider_id && method == Some("apikey")) {
                 map.remove(provider);
             }
+            // Disconnecting leaves no set-aside (refused) key on file either.
+            map.remove(&refused_key(provider));
             if let Some(meta) = meta {
                 for v in meta.api_key_variants {
                     map.remove(v.key);
+                    map.remove(&refused_key(v.key));
                 }
             }
         }
@@ -798,7 +848,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auth_providers_keep_regional_groups_and_openrouter_last() {
+    fn auth_providers_mirror_the_core_list_in_order() {
         let values: Vec<&str> = AUTH_PROVIDERS
             .iter()
             .map(|provider| provider.value)
@@ -817,8 +867,48 @@ mod tests {
                 "deepseek",
                 "sakana",
                 "openrouter",
+                "huggingface",
             ]
         );
+    }
+
+    #[test]
+    fn every_listed_key_provider_names_an_https_page_for_getting_a_key() {
+        for p in AUTH_PROVIDERS {
+            if HIDDEN_PROVIDERS.contains(&p.value) || !p.methods.contains(&"apikey") {
+                continue;
+            }
+            let url = p
+                .api_key_url
+                .unwrap_or_else(|| panic!("{} has no key page", p.value));
+            assert!(
+                url.starts_with("https://"),
+                "{} key page is not https",
+                p.value
+            );
+            for v in p.api_key_variants {
+                let url = v
+                    .api_key_url
+                    .unwrap_or_else(|| panic!("{} has no key page", v.key));
+                assert!(
+                    url.starts_with("https://"),
+                    "{} key page is not https",
+                    v.key
+                );
+            }
+        }
+        let status = auth_status_snapshot(None);
+        let list = status["providers"].as_array().expect("providers array");
+        let find = |value: &str| list.iter().find(|p| p["value"] == value).expect("listed");
+        assert_eq!(
+            find("huggingface")["apiKeyUrl"],
+            "https://huggingface.co/settings/tokens"
+        );
+        assert_eq!(
+            find("xiaomi")["apiKeyVariants"][1]["apiKeyUrl"],
+            "https://platform.xiaomimimo.com/console/api-keys"
+        );
+        assert!(find("anthropic").get("apiKeyUrl").is_none());
     }
 
     #[test]
@@ -974,6 +1064,32 @@ mod tests {
     fn apply_apikey_rejects_malformed_file() {
         assert!(apply_apikey(Some("not json"), "glm", None, 0, "k").is_err());
         assert!(apply_apikey(Some("[1,2,3]"), "glm", None, 0, "k").is_err());
+    }
+
+    #[test]
+    fn a_new_key_or_a_disconnect_removes_the_key_set_aside_as_refused() {
+        let existing = r#"{"refused:glm":{"accessToken":"old"},"refused:xiaomi-credits":{"accessToken":"x"},"refused:deepseek":{"accessToken":"d"}}"#;
+        let out = apply_apikey(Some(existing), "glm", None, 0, "sk-1").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(v.get("refused:glm").is_none());
+        assert_eq!(v["glm"]["accessToken"], "sk-1");
+        // Another provider's set-aside key is not this save's business.
+        assert_eq!(v["refused:deepseek"]["accessToken"], "d");
+
+        let out = apply_logout(Some(existing), "xiaomi", None).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(v.get("refused:xiaomi-credits").is_none());
+        assert_eq!(v["refused:glm"]["accessToken"], "old");
+
+        // Signing out of the account alone keeps the key side as it is.
+        let dual = r#"{"xai-oauth":{"accessToken":"o"},"refused:xai":{"accessToken":"k"}}"#;
+        let out = apply_logout(Some(dual), "xai", Some("oauth")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["refused:xai"]["accessToken"], "k");
+        let out = apply_logout(Some(dual), "xai", Some("apikey")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(v.get("refused:xai").is_none());
+        assert_eq!(v["xai-oauth"]["accessToken"], "o");
     }
 
     #[test]

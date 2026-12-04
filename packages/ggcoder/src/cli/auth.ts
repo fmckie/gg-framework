@@ -14,6 +14,7 @@ import {
   GEMINI_API_KEY,
   GEMINI_API_KEY_BASE_URL,
   KLEIO_PRODUCT_PROFILE,
+  REFUSED_KEY_PREFIX,
   XIAOMI_CREDITS_KEY,
   dualAuthProvider,
 } from "@kleio/core";
@@ -394,6 +395,16 @@ export async function runDoctor(): Promise<void> {
       }
       const token = String(cred.accessToken);
       const masked = token.slice(0, 8) + "..." + token.slice(-4);
+      if (p.startsWith(REFUSED_KEY_PREFIX)) {
+        const when =
+          typeof cred.refusedAt === "number" ? new Date(cred.refusedAt).toISOString() : "unknown";
+        console.log(
+          warn(
+            `    ⚠ ${p.slice(REFUSED_KEY_PREFIX.length)}: ${masked}  refused by the provider ${when}, set aside (not in use)`,
+          ),
+        );
+        continue;
+      }
       const expires =
         typeof cred.expiresAt === "number" ? new Date(cred.expiresAt).toISOString() : "unknown";
       const expired = typeof cred.expiresAt === "number" && Date.now() > cred.expiresAt;

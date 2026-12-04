@@ -143,6 +143,46 @@ describe("chat error notice (placeholder)", () => {
     ).toBe("Something went wrong");
   });
 
+  it("offers one press to the provider's window when its API key was refused", () => {
+    const refused = readChatError({
+      reason: "key_refused",
+      provider: "glm",
+      headline: "Z.AI refused your API key",
+      guidance: "Check it again or replace it in AI Providers.",
+      statusCode: 401,
+    });
+    expect(refused.reason).toBe("key_refused");
+    expect(chatErrorTone(refused, true)).toBe("warning");
+    const onFixProvider = vi.fn();
+    const { rerender } = render(
+      <ErrorNotice error={refused} active onFixProvider={onFixProvider} />,
+    );
+    expect(screen.getByText("Z.AI refused your API key")).toBeTruthy();
+    expect(screen.getByText("Check it again or replace it in AI Providers.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Fix in AI Providers" }));
+    expect(onFixProvider.mock.calls).toEqual([["glm"]]);
+
+    // An earlier attempt's row, or a restored one, is a record: it offers nothing.
+    rerender(<ErrorNotice error={refused} active={false} onFixProvider={onFixProvider} />);
+    expect(screen.queryByRole("button", { name: "Fix in AI Providers" })).toBeNull();
+    rerender(
+      <ErrorNotice error={{ ...refused, historical: true }} active onFixProvider={onFixProvider} />,
+    );
+    expect(screen.queryByRole("button", { name: "Fix in AI Providers" })).toBeNull();
+    // Any other error, or a refusal that names nobody, has no window to open.
+    rerender(<ErrorNotice error={limit} active onFixProvider={onFixProvider} />);
+    expect(screen.queryByRole("button", { name: "Fix in AI Providers" })).toBeNull();
+    rerender(
+      <ErrorNotice
+        error={{ ...refused, provider: undefined }}
+        active
+        onFixProvider={onFixProvider}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Fix in AI Providers" })).toBeNull();
+  });
+
   it("retires errors after a new message, without treating them as resolved", () => {
     expect(
       activeChatErrorId([

@@ -53,16 +53,19 @@ import type { RunOutcome } from "./core/session-manager.js";
 import { AuthStorage } from "./core/auth-storage.js";
 import { cleanupToolOutputs } from "./tools/overflow.js";
 import {
+  checkApiKey,
   dualAuthProvider,
   discoverLocalModels,
   findProbedModel,
   isLocalModelId,
   formatLocalModelId,
+  ollamaInstalled,
   parseLocalModelId,
   ollamaServedContext,
   toModelInfo as localModelInfo,
   createDictation,
   type Dictation,
+  type KeyCheckResult,
   type LocalEndpoint,
   type LocalEndpointProbe,
 } from "@kleio/core";
@@ -72,6 +75,7 @@ import {
   syncEndpointCredentials,
 } from "./core/local-endpoint-store.js";
 import type { OAuthLoginCallbacks } from "./core/oauth/types.js";
+import { signInCallbacks, stopSignIn, type SignIn } from "./app-sidecar/sign-in.js";
 import {
   AUTH_PROVIDERS,
   authPriorityNote,
@@ -321,9 +325,10 @@ async function main(): Promise<void> {
     return [...sessions.values()].some((ctx) => path.resolve(ctx.cwd) === target && ctx.isBusy());
   };
 
-  // Providers currently mid-OAuth in some window. Daemon-level so two windows
-  // cannot race two browser flows for the same provider into one auth file.
-  const oauthInFlightProviders = new Set<string>();
+  // Every window's sign-in in progress, by provider. Daemon-level so a newer
+  // sign-in can stop another window's older one for the same provider: two
+  // would race two browser flows into one auth file.
+  const signIns = new Map<string, SignIn>();
 
   // Dictation (`POST /transcribe`, and `/dictation` for Settings → Setup): one
   // Whisper for the daemon, so windows and devices share the model instead of
@@ -355,7 +360,7 @@ async function main(): Promise<void> {
           memoryStore,
           jiwaStore,
           broadcastAll,
-          oauthInFlightProviders,
+          signIns,
           dictation,
           sessionIdsAt,
           busyAt,
@@ -540,7 +545,7 @@ async function main(): Promise<void> {
               memoryStore,
               jiwaStore,
               broadcastAll,
-              oauthInFlightProviders,
+              signIns,
               dictation,
               sessionIdsAt,
               busyAt,
@@ -739,10 +744,10 @@ async function createSession(
     /** Fan one frame out to EVERY window, not just this session's. */
     broadcastAll: (type: string, data: unknown) => void;
     /**
-     * Providers with an OAuth flow in progress in SOME window. Daemon-wide
-     * because a login writes the shared auth file — see `/auth/oauth/start`.
+     * Sign-ins in progress in SOME window, by provider. Daemon-wide because a
+     * login writes the shared auth file — see `/auth/oauth/start`.
      */
-    oauthInFlightProviders: Set<string>;
+    signIns: Map<string, SignIn>;
     /** Daemon-wide Whisper for `/transcribe`. */
     dictation: Dictation;
     /** Ids of every live window session whose cwd is `cwd` (resolved). */
@@ -768,7 +773,7 @@ async function createSession(
     memoryStore,
     jiwaStore,
     broadcastAll,
-    oauthInFlightProviders,
+    signIns,
     dictation,
     sessionIdsAt,
     busyAt,
@@ -1318,8 +1323,11 @@ async function createSession(
         loaded?: boolean;
       }[];
     }[];
+    ollama: { installed: boolean };
   } {
     return {
+      // Looked up each time (a few file checks): installing Ollama must show on the next ask.
+      ollama: { installed: ollamaInstalled() },
       endpoints: localProbes.map((probe) => ({
         id: probe.endpoint.id,
         label: probe.endpoint.label,
@@ -1665,6 +1673,15 @@ async function createSession(
     broadcastError("error", "agent error", d.error);
   });
   session.eventBus.on("model_change", (d) => broadcast("model_change", d));
+  // auth.json changed (a key's "not checked yet" mark is gone): every window's
+  // provider list is stale.
+  session.eventBus.on("key_confirmed", (d) => broadcastAll("auth_change", d));
+  // A key refused mid-chat was set aside: its provider is no longer connected,
+  // so every window's provider list and model picker are stale.
+  session.eventBus.on("key_refused", (d) => {
+    broadcastAll("auth_change", d);
+    broadcastAll("models_change", {});
+  });
   session.eventBus.on("hook", (d) => broadcast("hook", d));
   session.eventBus.on("diagnostics", (d) => broadcast("diagnostics", d));
   session.eventBus.on("security_notice", (d) => broadcast("security_notice", d));
@@ -2363,22 +2380,20 @@ async function createSession(
 
   // ── Provider auth (login) bridge ───────────────────────────
   // OAuth login functions are interactive (open a URL, sometimes prompt for a
-  // pasted code). We run one at a time and surface every step over SSE so the
-  // webview can open the URL and collect a code via a modal. `pendingCode`
-  // resolves when the webview POSTs /auth/oauth/code.
-  let oauthInFlight = false;
-  let pendingCode: ((code: string) => void) | null = null;
+  // pasted code). A window runs one at a time and every step is surfaced over
+  // SSE so the webview can open the URL and collect a code via a modal. The
+  // sign-in's `pendingCode` resolves when the webview POSTs /auth/oauth/code.
+  let signIn: SignIn | null = null;
 
-  function authCallbacks(): OAuthLoginCallbacks {
-    return {
-      onOpenUrl: (url) => broadcast("auth_url", { url }),
-      onStatus: (message) => broadcast("auth_status", { message }),
-      onPromptCode: (message) =>
-        new Promise<string>((resolve) => {
-          pendingCode = resolve;
-          broadcast("auth_need_code", { message });
-        }),
-    };
+  // `GG_APP_KEY_CHECK=off` saves keys as they were saved before the check
+  // existed (marked unchecked), for a host that must not call out, and tests.
+  const keyCheck = (provider: string, key: string, variant?: string): Promise<KeyCheckResult> =>
+    process.env.GG_APP_KEY_CHECK === "off"
+      ? Promise.resolve({ verdict: "unknown" })
+      : checkApiKey(provider, key, variant);
+
+  function authCallbacks(forSignIn: SignIn): OAuthLoginCallbacks {
+    return signInCallbacks(forSignIn, () => signIn === forSignIn, broadcast);
   }
 
   async function authStatusPayload(): Promise<{
@@ -2389,8 +2404,12 @@ async function createSession(
       oauthExhaustedUntil?: number;
       priorityNote?: string;
       methodGuidance: AuthMethodMeta[];
+      keyState?: "unchecked" | "refused";
+      keyRefusedAt?: number;
+      keyRefusedVariant?: string;
     })[];
     localConnected: boolean;
+    signIn: string | null;
   }> {
     const providers = await Promise.all(
       AUTH_PROVIDERS.map(async (p) => {
@@ -2432,6 +2451,26 @@ async function createSession(
               : ("oauth" as const)
             : connectedMethods[0];
 
+        // Every API key the provider holds was saved without a check and has
+        // not served a reply yet. One confirmed key is enough to be plain.
+        const keyCreds = hasApiKey
+          ? (await Promise.all(apiKeyKeys.map((k) => auth.getCredentials(k)))).filter(
+              (c) => c !== undefined,
+            )
+          : [];
+        const keyUnchecked = keyCreds.length > 0 && keyCreds.every((c) => c.unchecked === true);
+        // A key the provider refused mid-chat, set aside and still on file.
+        let refused: { at: number; variant: string } | undefined;
+        if (p.methods.includes("apikey")) {
+          for (const k of apiKeyKeys) {
+            const info = await auth.refusedKey(k);
+            if (info) {
+              refused = { at: info.refusedAt, variant: k };
+              break;
+            }
+          }
+        }
+
         // `methodDetails` is the server-side lookup table behind
         // `methodGuidance` — shipping both would duplicate every string on the
         // wire for no consumer.
@@ -2444,6 +2483,16 @@ async function createSession(
           ...(oauthSidelined ? { oauthExhaustedUntil: exhaustedUntil } : {}),
           ...(authPriorityNote(p.value) ? { priorityNote: authPriorityNote(p.value)! } : {}),
           methodGuidance: describeAuthMethods(p.value),
+          ...(refused
+            ? {
+                keyState: "refused" as const,
+                keyRefusedAt: refused.at,
+                // Only where the provider has more than one kind of key (Xiaomi).
+                ...(p.apiKeyVariants ? { keyRefusedVariant: refused.variant } : {}),
+              }
+            : keyUnchecked
+              ? { keyState: "unchecked" as const }
+              : {}),
         };
       }),
     );
@@ -2453,7 +2502,10 @@ async function createSession(
     const localConnected =
       (await listCustomEndpoints()).length > 0 ||
       localProbes.some((probe) => probe.reachable && probe.models.length > 0);
-    return { providers, localConnected };
+    // A sign-in lives in this process only. A window still waiting on one the
+    // host no longer has (it restarted) reads this to stop waiting.
+    const waiting = signIn && !signIn.controller.signal.aborted ? signIn.provider : null;
+    return { providers, localConnected, signIn: waiting };
   }
 
   // Background tasks have no event source (the bash tool just spawns them), so
@@ -2772,20 +2824,15 @@ async function createSession(
     planProgressPayload,
     authStatusPayload,
     broadcastAll,
-    get oauthInFlight() {
-      return oauthInFlight;
+    get signIn() {
+      return signIn;
     },
-    set oauthInFlight(v) {
-      oauthInFlight = v;
+    set signIn(v) {
+      signIn = v;
     },
-    oauthInFlightProviders,
+    signIns,
     authCallbacks,
-    get pendingCode() {
-      return pendingCode;
-    },
-    set pendingCode(v) {
-      pendingCode = v;
-    },
+    checkApiKey: keyCheck,
     elicitations,
     localStatePayload,
     scanLocalModels,
@@ -2837,6 +2884,8 @@ async function createSession(
     // started. Otherwise they keep streaming tokens and running tools on a
     // session that is being torn down.
     abortOwnedWork();
+    // Nobody is left to finish this window's sign-in: free its poll or port.
+    if (signIn) stopSignIn(signIn, "cancelled");
     idleWake?.dispose();
     cancelHfPull();
     windowAwake.release();

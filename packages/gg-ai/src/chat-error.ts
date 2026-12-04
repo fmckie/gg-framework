@@ -16,6 +16,7 @@ export type ChatErrorReason =
   | "rate_limit"
   | "model_access"
   | "auth"
+  | "key_refused"
   | "network"
   | "capability"
   | "context"
@@ -84,6 +85,14 @@ export function formatChatError(error: unknown, display?: ErrorDisplayOptions): 
       fastRejection.kind === "billing" ? "billing" : "model_access",
       fastRejection.headline,
       fastRejection.guidance,
+    );
+  }
+  // The stored API key was refused and has been set aside: say whose, and where to fix it.
+  if (error instanceof ProviderError && error.keyRefused) {
+    return present(
+      "key_refused",
+      `${provider} refused your API key`,
+      "Check it again or replace it in AI Providers.",
     );
   }
   // Check billing and entitlement BEFORE the canonical hard-stop token stamped by adapters.
@@ -217,6 +226,22 @@ function providerLabel(provider: string | undefined): string {
       return "Gemini";
     case "xai":
       return "xAI";
+    case "glm":
+      return "Z.AI";
+    case "moonshot":
+      return "Moonshot";
+    case "deepseek":
+      return "DeepSeek";
+    case "openrouter":
+      return "OpenRouter";
+    case "huggingface":
+      return "Hugging Face";
+    case "xiaomi":
+      return "Xiaomi";
+    case "minimax":
+      return "MiniMax";
+    case "sakana":
+      return "Sakana";
     case "local":
       return "The local server";
     default:

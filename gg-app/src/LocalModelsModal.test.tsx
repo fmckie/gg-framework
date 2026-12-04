@@ -4,16 +4,19 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import {
   addLocalEndpoint,
   getLocalModels,
+  openUrl,
   removeLocalEndpoint,
   scanLocalModels,
   switchModel,
   type LocalModelsState,
 } from "./agent";
 import { LocalModelsModal } from "./LocalModelsModal";
+import { toast } from "./toast";
 
 vi.mock("./agent", () => ({
   addLocalEndpoint: vi.fn(),
   getLocalModels: vi.fn(),
+  openUrl: vi.fn(async () => {}),
   removeLocalEndpoint: vi.fn(),
   scanLocalModels: vi.fn(),
   switchModel: vi.fn(),
@@ -153,8 +156,17 @@ describe("LocalModelsModal", () => {
     await screen.findByText("Ollama");
 
     // The rows aren't clickable, so say where picking happens (users tried the rows).
-    expect(screen.getByText(/Pick a model from the model menu in a session/)).toBeTruthy();
-    expect(screen.getByText(/No tool calling = can’t run the agent/)).toBeTruthy();
+    expect(screen.getByText(/Pick a model from the model menu in a chat\./)).toBeTruthy();
+    // Whole sentences, not the old shorthand ("No tool calling = can't run the agent").
+    expect(
+      screen.getByText(/A model marked “no tool calling” can’t run Kleio’s tools\./),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        /A “\?” after the context size means it isn’t known until the model loads\./,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/= /)).toBeNull();
     expect(screen.queryByText(/small context/)).toBeNull();
   });
 
@@ -177,12 +189,12 @@ describe("LocalModelsModal", () => {
     expect(screen.getByText(/Raise Context length in Ollama’s settings/)).toBeTruthy();
   });
 
-  it("re-probes on Scan", async () => {
+  it("re-probes on Check again", async () => {
     render(<LocalModelsModal onClose={vi.fn()} />);
     await screen.findByText("Ollama");
     scanLocalModelsMock.mockClear();
 
-    fireEvent.click(screen.getByTitle("Re-check every local endpoint"));
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
 
     await waitFor(() => expect(scanLocalModelsMock).toHaveBeenCalledTimes(1));
   });
@@ -223,6 +235,86 @@ describe("LocalModelsModal", () => {
     expect(screen.queryByText("Add from Hugging Face")).toBeNull();
     expect(screen.getByText("Add endpoint")).toBeTruthy();
     expect(screen.getByText("Close")).toBeTruthy();
-    expect(screen.getByText("Scan")).toBeTruthy();
+    expect(screen.getByText("Check again")).toBeTruthy();
+  });
+});
+
+describe("LocalModelsModal: what Ollama is doing on the host", () => {
+  const OLLAMA = STATE.endpoints[0]!;
+  const stopped = { ...OLLAMA, reachable: false, reason: "Not running", models: [] };
+  function hostHas(state: LocalModelsState): void {
+    getLocalModelsMock.mockResolvedValue(state);
+    scanLocalModelsMock.mockResolvedValue(state);
+  }
+  async function show(onFindModel = vi.fn()): Promise<typeof onFindModel> {
+    render(<LocalModelsModal onClose={vi.fn()} hostLabel="this Mac" onFindModel={onFindModel} />);
+    await screen.findByText("Ollama");
+    await waitFor(() => expect(scanLocalModelsMock).toHaveBeenCalled());
+    return onFindModel;
+  }
+  const notice = (): string => screen.getByRole("status").textContent ?? "";
+
+  it("says it couldn't find Ollama, what Ollama is, and where to get it", async () => {
+    hostHas({ endpoints: [stopped], ollama: { installed: false } });
+    await show();
+
+    expect(notice()).toContain(
+      "Kleio couldn't find Ollama on this Mac. Ollama runs models on your own computer, free. Download it from ollama.com/download, open it on this Mac, then press Check again.",
+    );
+    expect(screen.getByText("not installed")).toBeTruthy();
+    // The address opens in the browser; nothing is installed from here.
+    fireEvent.click(screen.getByRole("button", { name: "ollama.com/download" }));
+    expect(vi.mocked(openUrl).mock.calls).toEqual([["https://ollama.com/download"]]);
+    expect(screen.queryByRole("button", { name: "Find a model" })).toBeNull();
+    // No models, so nothing about tool calling or context sizes.
+    expect(screen.queryByText(/Pick a model from the model menu/)).toBeNull();
+  });
+
+  it("says Ollama is installed but isn't running", async () => {
+    hostHas({ endpoints: [stopped], ollama: { installed: true } });
+    await show();
+    expect(notice()).toContain(
+      "Ollama is installed on this Mac but isn't running. Open Ollama there, then press Check again.",
+    );
+    expect(screen.queryByRole("button", { name: "ollama.com/download" })).toBeNull();
+  });
+
+  it("claims nothing about the install when an older host doesn't say", async () => {
+    hostHas({ endpoints: [stopped] });
+    await show();
+    expect(notice()).toContain(
+      "Ollama isn't running on this Mac. Open Ollama there, then press Check again.",
+    );
+    expect(notice()).not.toContain("installed");
+  });
+
+  it("says Ollama is running with no models, and Find a model opens Hugging Face", async () => {
+    hostHas({ endpoints: [{ ...OLLAMA, models: [] }], ollama: { installed: true } });
+    const onFindModel = await show();
+    expect(notice()).toContain("Ollama is running with no models yet.");
+    fireEvent.click(screen.getByRole("button", { name: "Find a model" }));
+    expect(onFindModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("says nothing extra once a model is there", async () => {
+    hostHas({ ...STATE, ollama: { installed: true } });
+    await show();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("answers Check again in the same words", async () => {
+    hostHas({ endpoints: [stopped], ollama: { installed: false } });
+    await show();
+    scanLocalModelsMock.mockResolvedValue({ endpoints: [stopped], ollama: { installed: true } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+
+    await waitFor(() =>
+      expect(vi.mocked(toast)).toHaveBeenCalledWith(
+        "Ollama is installed on this Mac but isn't running. Open Ollama there, then press Check again.",
+        "warning",
+      ),
+    );
+    expect(notice()).toContain("Ollama is installed on this Mac but isn't running.");
   });
 });
