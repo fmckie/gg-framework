@@ -142,6 +142,11 @@ export class ProviderError extends GGAIError {
   readonly statusCode?: number;
   /** Unix seconds when a usage/rate limit resets, when the provider reports it. */
   readonly resetsAt?: number;
+  /**
+   * Set by the caller once it has set the stored API key aside because of this
+   * refusal: the fix is then "check or replace the key", not "sign in again".
+   */
+  keyRefused?: boolean;
 
   constructor(
     provider: string,

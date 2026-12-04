@@ -30,6 +30,44 @@ describe("formatChatError", () => {
     );
   });
 
+  it("names the provider whose stored API key was refused, and where to fix it", () => {
+    const refused = new ProviderError("glm", "token expired or incorrect", { statusCode: 401 });
+    refused.keyRefused = true;
+    expect(formatChatError(refused)).toMatchObject({
+      reason: "key_refused",
+      provider: "glm",
+      statusCode: 401,
+      headline: "Z.AI refused your API key",
+      guidance: "Check it again or replace it in AI Providers.",
+    });
+    // The same 401 on an account sign-in, where nothing was set aside, keeps its own words.
+    expect(
+      formatChatError(new ProviderError("glm", "token expired or incorrect", { statusCode: 401 })),
+    ).toMatchObject({ reason: "auth", headline: "Z.AI sign-in needs attention" });
+  });
+
+  it.each([
+    ["openai", "OpenAI"],
+    ["anthropic", "Anthropic"],
+    ["xai", "xAI"],
+    ["glm", "Z.AI"],
+    ["moonshot", "Moonshot"],
+    ["deepseek", "DeepSeek"],
+    ["openrouter", "OpenRouter"],
+    ["huggingface", "Hugging Face"],
+    ["xiaomi", "Xiaomi"],
+    ["minimax", "MiniMax"],
+    ["sakana", "Sakana"],
+  ])("names %s in a headline instead of calling it the provider", (provider, name) => {
+    const refused = new ProviderError(provider, "bad key", { statusCode: 401 });
+    refused.keyRefused = true;
+    expect(formatChatError(refused).headline).toBe(`${name} refused your API key`);
+    expect(
+      formatChatError(new ProviderError(provider, "Rate limit exceeded", { statusCode: 429 }))
+        .headline,
+    ).toBe(`${name} is limiting requests`);
+  });
+
   it("sends a rejected local key to the local endpoint settings, not account sign-in", () => {
     const error = formatChatError(new ProviderError("local", "Unauthorized", { statusCode: 401 }));
     expect(error.reason).toBe("auth");
