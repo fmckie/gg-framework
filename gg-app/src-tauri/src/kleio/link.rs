@@ -772,7 +772,12 @@ impl LinkRuntime {
             active: super::remote().is_some_and(|r| r.link().is_some()),
             running: running.is_some(),
             error: self.failure().clone(),
-            host: record.map(|record| record.host.clone()),
+            // Forgotten in this launch: still the host this launch reaches.
+            host: record.map(|record| record.host.clone()).or_else(|| {
+                super::remote()
+                    .filter(|r| r.link().is_some())
+                    .map(|r| r.host.clone())
+            }),
             host_key: record.map(|record| record.host_key.clone()),
             relay,
             relay_n0,
@@ -1201,7 +1206,7 @@ impl PairCancel {
         }
     }
 
-    fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         self.0
             .send_modify(|cancels| *cancels = cancels.wrapping_add(1));
     }
@@ -1239,11 +1244,7 @@ pub async fn kleio_link_pair(
 ) -> Result<store::HostRecord, String> {
     let ticket = parse_ticket(&ticket)?;
     let label = commands::label_or_default(&label);
-    let home = crate::home_dir();
     let key = SecretKey::generate();
-    let options = EndpointOptions::default();
-    let probe =
-        HttpsProbe::new(&options.trust).map_err(|e| format!("Can't start the link: {e}"))?;
     let stages = on_stage.map(|id| id.channel_on::<_, PairStage>(webview));
     let stage = |stage: PairStage| {
         log::info!("kleio-link: {}", stage.text());
@@ -1252,16 +1253,26 @@ pub async fn kleio_link_pair(
             let _ = stages.send(stage);
         }
     };
+    pair_with_key(app, key, &ticket, &label, stage).await
+}
+
+/// [`kleio_link_pair`]'s pairing, as `key`, which the caller made: the
+/// steps, saving the pairing and switching it on. "On this Mac" names the
+/// key to its host first (`host_install::kleio_this_mac_pair`), so the host
+/// pairs it with no Allow asked.
+pub(super) async fn pair_with_key(
+    app: AppHandle,
+    key: SecretKey,
+    ticket: &Ticket,
+    label: &str,
+    stage: impl Fn(PairStage) + Sync,
+) -> Result<store::HostRecord, String> {
+    let home = crate::home_dir();
+    let options = EndpointOptions::default();
+    let probe =
+        HttpsProbe::new(&options.trust).map_err(|e| format!("Can't start the link: {e}"))?;
     let stopped = app.state::<PairCancel>().stopped();
-    let pairing = pair_until(
-        key.clone(),
-        &ticket,
-        &label,
-        &options,
-        &probe,
-        stage,
-        stopped,
-    );
+    let pairing = pair_until(key.clone(), ticket, label, &options, &probe, stage, stopped);
     let Some(answer) = pairing.await else {
         log::info!("kleio-link: pairing cancelled");
         return Err(PAIRING_CANCELLED.to_string());
@@ -1302,7 +1313,7 @@ pub async fn kleio_link_pair(
     // up first. `kleio_activate_pairing` switches in place exactly then.
     if cfg!(mobile) && super::remote().is_none() {
         app.state::<LinkRuntime>()
-            .start(key, Route::from_ticket(&ticket), socket_path(&home), None)
+            .start(key, Route::from_ticket(ticket), socket_path(&home), None)
             .await
             .map_err(|e| format!("Paired, but {e}."))?;
     }

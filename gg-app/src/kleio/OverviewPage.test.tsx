@@ -6,9 +6,11 @@ import {
   getLocalModels,
   listMcpServers,
   listMemories,
+  waitForReady,
   type McpServerRow,
   type Memory,
 } from "../agent";
+import { rememberThisMacHost } from "./host-name";
 import { askHostKind, rememberedHostKind, useHostReach, useHostReachWords } from "./hostReach";
 import {
   getDictationSetup,
@@ -32,6 +34,7 @@ vi.mock("../agent", () => ({
   getLocalModels: vi.fn(),
   listMcpServers: vi.fn(),
   listMemories: vi.fn(),
+  waitForReady: vi.fn(),
 }));
 vi.mock("./hostReach", () => ({
   useHostReach: vi.fn(),
@@ -124,6 +127,7 @@ beforeEach(() => {
     },
     refresh: vi.fn(async () => undefined),
   });
+  vi.mocked(waitForReady).mockResolvedValue(undefined);
   vi.mocked(authStatusWithError).mockResolvedValue({ providers: [provider(true)], error: null });
   vi.mocked(getLocalModels).mockResolvedValue({ endpoints: [] });
   vi.mocked(getVoiceStatus).mockResolvedValue(voice(true));
@@ -299,6 +303,34 @@ describe("OverviewPage", () => {
 
 describe("OverviewPage's first run", () => {
   beforeEach(firstRun);
+
+  // A first run opens Overview before this window's session exists, and the
+  // host answers for providers only once it does ("Still connecting…").
+  it("asks for the providers only once this window's session is up", async () => {
+    let ready: () => void = () => {};
+    vi.mocked(waitForReady).mockReturnValue(new Promise<void>((resolve) => (ready = resolve)));
+    // What the host says to a window with no session yet.
+    vi.mocked(authStatusWithError).mockResolvedValue({
+      providers: [],
+      error: "Still connecting to your host — try again in a moment.",
+    });
+    await renderPage();
+    expect(authStatusWithError).not.toHaveBeenCalled();
+    expect(screen.queryByRole("heading", { name: "Models needs a look." })).toBeNull();
+
+    vi.mocked(authStatusWithError).mockResolvedValue({ providers: [provider(false)], error: null });
+    await act(async () => ready());
+    expect(authStatusWithError).toHaveBeenCalledTimes(1);
+    expect(headline()).toBe("Let's get Kleio ready.");
+    expect(screen.getByRole("button", { name: "Connect a model" })).toBeTruthy();
+  });
+
+  it("still asks when the session never came up, and says what the host said", async () => {
+    vi.mocked(waitForReady).mockRejectedValue(new Error("The agent is taking too long to start."));
+    vi.mocked(authStatusWithError).mockResolvedValue({ providers: [], error: "not answering" });
+    await renderPage();
+    expect(headline()).toBe("Models needs a look.");
+  });
 
   it("counts the four needed steps, without the optional ones", async () => {
     await renderPage();
@@ -486,6 +518,50 @@ describe("OverviewPage's host", () => {
     expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
     expect(document.querySelector(".ov-page")?.getAttribute("aria-busy")).toBe("true");
     expect(filled()).toEqual([]);
+  });
+
+  describe("with its host on this same Mac", () => {
+    const HERE = "kleio-0742f22131e78015";
+    beforeEach(() => {
+      rememberThisMacHost(HERE);
+      vi.mocked(useKleioRemote).mockReturnValue({
+        status: {
+          active: {
+            base: "http://link.kleio.invalid",
+            host: HERE,
+            deviceId: "d1",
+            label: "MacBook Pro",
+            admin: true,
+          },
+          paired: null,
+          thisMacHost: HERE,
+        },
+        refresh: vi.fn(async () => undefined),
+      });
+    });
+    afterEach(() => rememberThisMacHost(null));
+
+    it("calls it this Mac in every line, never by its key's name", async () => {
+      vi.mocked(askHostKind).mockResolvedValue({
+        os: "darwin",
+        laptop: true,
+        alwaysOn: { state: "laptop", reasons: [] },
+      });
+      vi.mocked(getDictationSetup).mockResolvedValue({ state: "absent", bytes: 138_853_314 });
+      await renderPage();
+      expect(benefit("host")).toBe("Lives on this Mac");
+      expect(status("host")).toBe("Connected \u00b7 works while this Mac is open and awake");
+      expect(status("dictation")).toBe("Optional \u00b7 runs privately on this Mac");
+      expect(sub()).toBe("I'm on this Mac, and everything's running.");
+      expect(document.body.textContent).not.toContain("kleio-0742");
+    });
+
+    it("opens the headline with This Mac when it isn't answering", async () => {
+      vi.mocked(useHostReach).mockReturnValue("disconnected");
+      await renderPage();
+      expect(headline()).toBe("This Mac isn't answering.");
+      expect(benefit("host")).toBe("Lives on this Mac");
+    });
   });
 
   it("says the host isn't answering: one Fix, to Connection, and the rest wait", async () => {

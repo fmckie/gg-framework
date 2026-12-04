@@ -53,7 +53,7 @@ import { isIPv4 } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve as resolvePath, sep } from "node:path";
 import { createSecretLock, type SecretLock } from "./acl.js";
-import { atomicWrite } from "./device-registry.js";
+import { atomicWrite, isLinkKey } from "./device-registry.js";
 import {
   formatDeviceCode,
   formatPairCode,
@@ -3729,23 +3729,37 @@ export function createHost(options: HostOptions): Host {
       if (req.method === "POST" && path === "/kleio/pair/offer") {
         const body = await readBody(req, 1024);
         let admin = false;
+        // `forKey`: the one device's link key the code is for (pair-offer.ts).
+        let forKey: string | null = null;
         if (body && body.length) {
+          let parsed: { admin?: unknown; forKey?: unknown };
           try {
-            admin = (JSON.parse(body.toString("utf8")) as { admin?: unknown }).admin === true;
+            parsed = JSON.parse(body.toString("utf8")) as { admin?: unknown; forKey?: unknown };
+            admin = parsed.admin === true;
           } catch {
             return json(res, 400, { error: "bad_request" });
           }
+          if (parsed.forKey !== undefined) {
+            if (!isLinkKey(parsed.forKey)) return json(res, 400, { error: "bad_request" });
+            forKey = parsed.forKey;
+          }
         }
-        const offer = offers.offer(mintPayloadFor(admin), { admin });
+        const offer = offers.offer(mintPayloadFor(admin), {
+          admin,
+          ...(forKey !== null ? { forKey: { linkKey: forKey, allowedBy: auth.device.label } } : {}),
+        });
         const ticket = await offerTicket(offer.code);
+        const named = forKey !== null ? `, for device code ${formatDeviceCode(forKey)}` : "";
         log(
-          `[admin] ${auth.device.label} minted a pair offer (admin=${admin}, ${ticket.ok ? "with" : "without"} a link ticket)`,
+          `[admin] ${auth.device.label} minted a pair offer (admin=${admin}${named}, ${ticket.ok ? "with" : "without"} a link ticket)`,
         );
         return json(res, 200, {
           code: offer.code,
           display: formatPairCode(offer.code),
           expiresAt: offer.expiresAt,
           admin,
+          // The one device the code is for, so a caller knows this host honoured it.
+          forKey,
           // What the pairing QR code carries; null when the link can't pair now.
           ticket: ticket.ok ? ticket.value : null,
           ticketError: ticket.ok ? null : ticket.error,

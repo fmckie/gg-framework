@@ -10,6 +10,7 @@ import { SettingsHeaderProvider } from "../settings-header";
 import { toast } from "../toast";
 import { ConnectionPage, formatLatency, N0_RELAY_LINE, switchWords } from "./ConnectionPage";
 import { forgetHint } from "./ForgetHost";
+import { rememberThisMacHost } from "./host-name";
 import { RESTART_HOST, RESTART_LINK, START_HOST } from "./connectionDiagnosis";
 import {
   getHostInfo,
@@ -84,6 +85,7 @@ vi.mock("./useKleioRemote", async (importOriginal) => {
       pair: vi.fn(),
       activatePairing: vi.fn(),
       forget: vi.fn(),
+      status: vi.fn(),
     },
   };
 });
@@ -681,6 +683,8 @@ describe("ConnectionPage — Forget host", () => {
       fireEvent.click(within(host).getByRole("button", { name: "Forget host" }));
     });
     expect(kleio.forget).toHaveBeenCalledTimes(1);
+    // A host on another computer: the app stays, and Restart now is the person's to press.
+    expect(relaunch).not.toHaveBeenCalled();
     // Read again: the pairing is gone from disk, and this launch still runs on it.
     await act(async () => {
       view?.rerender(<ConnectionPage />);
@@ -948,6 +952,105 @@ describe("ConnectionPage — Kleio's link", () => {
     remote.status = { ...BY_ADDRESS, active };
     linkRoutes({ kleio_link_status: () => link(over) });
   }
+
+  describe("with its host on this same Mac", () => {
+    const HERE = "kleio-0742f22131e78015";
+    /** Paired over the link with the host this app installed here. */
+    function onThisMac(over: Partial<LinkStatus> = {}): void {
+      rememberThisMacHost(HERE);
+      const active = { ...BY_ADDRESS.active, base: "http://link.kleio.invalid", host: HERE };
+      const paired = { ...BY_ADDRESS.paired, baseUrl: active.base, host: HERE };
+      remote.status = { active, paired, thisMacHost: HERE } as RemoteStatus;
+      vi.mocked(kleio.status).mockImplementation(async () => remote.status as RemoteStatus);
+      const direct = {
+        host: HERE,
+        path: "direct" as const,
+        pathAddr: "127.0.0.1:7842",
+        pathN0: false,
+      };
+      linkRoutes({ kleio_link_status: () => link({ ...direct, ...over }) });
+    }
+    afterEach(() => rememberThisMacHost(null));
+
+    it("calls the host this Mac everywhere, never by its key's name", async () => {
+      onThisMac();
+      const box = await card();
+      const said = await verdict();
+      expect(within(said.box).getByRole("heading", { name: "Connected to this Mac" })).toBeTruthy();
+      expect(said.box.textContent).toContain(
+        "Kleio's host is on this Mac too, so nothing goes through a relay. Chats, specialists and code run here, so they stop while this Mac sleeps.",
+      );
+      expect(said.checks).toContain("Kleio on this Mac: Running");
+      // Both ends of the path are this Mac; the detail says which is which.
+      expect(pathNodes()).toEqual([
+        ["This Mac", "Kleio Desktop"],
+        ["Direct", "No relay needed"],
+        ["This Mac", "Kleio's host \u00b7 38 ms"],
+      ]);
+      expect(fact(screen.getByRole("region", { name: "Host" }), "Name")).toBe("This Mac");
+      expect(
+        within(box).getByText(
+          "Kleio's host is on this Mac. Chats from your other devices travel to it end-to-end encrypted. Relays pass them on but can't read them.",
+        ),
+      ).toBeTruthy();
+      expect(within(removeGroup()).getByText("This Mac's pairing with its own host")).toBeTruthy();
+      expect(document.body.textContent).not.toContain("kleio-0742");
+    });
+
+    it("Forget host says the app reopens, says it forgot, and reopens by itself", async () => {
+      onThisMac();
+      vi.mocked(kleio.forget).mockImplementation(async () => {
+        remote.status = { ...(remote.status as RemoteStatus), paired: null };
+        return { onHost: "removed" };
+      });
+      await card();
+      const remove = removeGroup();
+      fireEvent.click(within(remove).getByRole("button", { name: "Forget host…" }));
+      expect(
+        within(remove).getByText(
+          "Kleio forgets its host on this Mac, then reopens so you can choose where it lives. The host stays on this Mac, with everything on it.",
+        ),
+      ).toBeTruthy();
+      await act(async () => {
+        fireEvent.click(within(remove).getByRole("button", { name: "Forget host" }));
+      });
+      expect(kleio.forget).toHaveBeenCalledTimes(1);
+      expect(toast).toHaveBeenCalledWith("Forgot Kleio's host on this Mac.", "success");
+      expect(relaunch).toHaveBeenCalledOnce();
+    });
+
+    it("stays to show a warning when its host couldn't be asked, with no reopening", async () => {
+      onThisMac();
+      vi.mocked(kleio.forget).mockImplementation(async () => {
+        remote.status = { ...(remote.status as RemoteStatus), paired: null };
+        return { onHost: "notRemoved", reason: "no reply" };
+      });
+      await card();
+      const remove = removeGroup();
+      fireEvent.click(within(remove).getByRole("button", { name: "Forget host…" }));
+      await act(async () => {
+        fireEvent.click(within(remove).getByRole("button", { name: "Forget host" }));
+      });
+      expect(relaunch).not.toHaveBeenCalled();
+      expect(vi.mocked(toast).mock.calls[0]?.[0]).toMatch(/^Forgot the host here only: no reply\./);
+    });
+
+    it("if it couldn't reopen, says you forgot it and offers Restart now", async () => {
+      // As the link reads once the pairing is forgotten and its host turns this Mac away.
+      onThisMac({ paired: false, connected: false, path: null, refusal: "revoked" });
+      remote.status = { ...(remote.status as RemoteStatus), paired: null };
+      noAnswer();
+      await card();
+      const said = await verdict();
+      expect(
+        within(said.box).getByRole("heading", { name: "You forgot Kleio's host on this Mac" }),
+      ).toBeTruthy();
+      expect(said.box.textContent).not.toContain("removed this Mac");
+      expect(within(said.box).queryByRole("button", { name: "Fix" })).toBeNull();
+      const host = screen.getByRole("region", { name: "Host" });
+      expect(within(host).getByRole("button", { name: "Restart now" })).toBeTruthy();
+    });
+  });
 
   /** Not answering: nothing came back in time. */
   function noAnswer(): void {

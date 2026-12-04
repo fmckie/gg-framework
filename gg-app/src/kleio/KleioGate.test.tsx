@@ -7,7 +7,22 @@ import type { LinkStatus } from "./kleioLink";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("./LazyRemoteHostModal", () => ({
-  RemoteHostModal: () => <div role="dialog" aria-label="Pair" />,
+  RemoteHostModal: ({ onClose }: { onClose: () => void }) => (
+    <div role="dialog" aria-label="Pair">
+      <button type="button" onClick={onClose}>
+        Close
+      </button>
+    </div>
+  ),
+}));
+vi.mock("./LazyWhereKleioLives", () => ({
+  WhereKleioLives: ({ onAlreadyHaveHost }: { onAlreadyHaveHost: () => void }) => (
+    <section aria-label="Where Kleio lives">
+      <button type="button" onClick={onAlreadyHaveHost}>
+        I already have a host
+      </button>
+    </section>
+  ),
 }));
 const invokeMock = vi.mocked(invoke);
 
@@ -75,6 +90,12 @@ afterEach(() => {
   cleanup();
   invokeMock.mockReset();
   localStorage.clear();
+  document.documentElement.classList.remove(
+    "platform-macos",
+    "platform-ios",
+    "platform-windows",
+    "platform-linux",
+  );
 });
 
 describe("KleioGate", () => {
@@ -189,5 +210,217 @@ describe("KleioGate over Kleio's link", () => {
     expect(probes()).toBe(before);
     fireEvent.click(screen.getByRole("button", { name: "Pair again" }));
     expect(screen.getByRole("dialog", { name: "Pair" })).toBeDefined();
+  });
+});
+
+describe("KleioGate on a Mac", () => {
+  /** As `answer`, with the update check answering too. */
+  function answerMac(status: unknown, health: () => Promise<unknown>): void {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "kleio_remote_status") return status;
+      if (cmd === "kleio_api") return health();
+      if (cmd === "kleio_host_update") return "upToDate";
+      throw new Error(`unexpected ${cmd}`);
+    });
+  }
+  const updates = (): number =>
+    invokeMock.mock.calls.filter(([cmd]) => cmd === "kleio_host_update").length;
+
+  it("asks where Kleio should live when it isn't paired", async () => {
+    document.documentElement.classList.add("platform-macos");
+    answerMac({ active: null, paired: null }, async () => ({ status: 200 }));
+    render(
+      <KleioGate>
+        <p>the app</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByRole("region", { name: "Where Kleio lives" })).toBeDefined();
+    expect(screen.queryByText("Connect to your host")).toBeNull();
+    expect(screen.queryByText("the app")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "I already have a host" }));
+    expect(screen.getByRole("dialog", { name: "Pair" })).toBeDefined();
+    expect(updates()).toBe(0);
+  });
+
+  it("never asks on the iPhone, which keeps the connect screen", async () => {
+    document.documentElement.classList.add("platform-ios");
+    answerMac({ active: null, paired: null }, async () => ({ status: 200 }));
+    render(
+      <KleioGate>
+        <p>the app</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByText("Connect to your host")).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Where Kleio lives" })).toBeNull();
+    // Its card as it was, and nothing opens until it's tapped.
+    expect(
+      screen.getByText(
+        "Kleio runs on your host. Pair this iPhone once and Kleio opens straight into your conversations, specialists and apps.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(invokeMock).not.toHaveBeenCalledWith("kleio_this_mac_kind");
+    fireEvent.click(screen.getByRole("button", { name: "Pair with your host" }));
+    expect(screen.getByRole("dialog", { name: "Pair" })).toBeDefined();
+  });
+
+  it("never asks a Mac that's paired, whether its host answers or not", async () => {
+    document.documentElement.classList.add("platform-macos");
+    answerMac({ active: ACTIVE, paired: null }, async () => ({ status: 200 }));
+    render(
+      <KleioGate>
+        <p>the app</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByText("the app")).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Where Kleio lives" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    cleanup();
+    answerMac({ active: ACTIVE, paired: null }, async () => {
+      throw new Error("offline");
+    });
+    render(
+      <KleioGate>
+        <p>the app</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByText("Can't reach your host")).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Where Kleio lives" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(invokeMock).not.toHaveBeenCalledWith("kleio_this_mac_kind");
+  });
+
+  it("keeps Finish connecting for a pairing that isn't switched on yet", async () => {
+    document.documentElement.classList.add("platform-macos");
+    answerMac({ active: null, paired: { ...ACTIVE, pairedAt: "x" } }, async () => ({
+      status: 200,
+    }));
+    render(
+      <KleioGate>
+        <p>the app</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByText("Connect to your host")).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Where Kleio lives" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Finish connecting" }));
+    expect(screen.getByRole("dialog", { name: "Pair" })).toBeDefined();
+  });
+
+  it("checks for a host update once, after the host answers", async () => {
+    document.documentElement.classList.add("platform-macos");
+    let up = false;
+    answerMac({ active: ACTIVE, paired: null }, async () => {
+      if (!up) throw new Error("offline");
+      return { status: 200 };
+    });
+    const { rerender } = render(
+      <KleioGate>
+        <p>the app</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByText("Can't reach your host")).toBeDefined();
+    expect(updates()).toBe(0);
+    up = true;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getByText("the app")).toBeDefined());
+    await waitFor(() => expect(updates()).toBe(1));
+    rerender(
+      <KleioGate>
+        <p>the app again</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByText("the app again")).toBeDefined();
+    expect(updates()).toBe(1);
+  });
+
+  it("never checks for one off a Mac", async () => {
+    for (const platform of ["platform-ios", null]) {
+      if (platform) document.documentElement.classList.add(platform);
+      answerMac({ active: ACTIVE, paired: null }, async () => ({ status: 200 }));
+      render(
+        <KleioGate>
+          <p>the app</p>
+        </KleioGate>,
+      );
+      expect(await screen.findByText("the app")).toBeDefined();
+      cleanup();
+      document.documentElement.classList.remove("platform-ios");
+    }
+    expect(updates()).toBe(0);
+  });
+});
+
+describe("KleioGate on Windows and Linux", () => {
+  for (const platform of ["platform-windows", "platform-linux"] as const) {
+    it(`opens the pairing window at once when never paired, and says "this computer" (${platform})`, async () => {
+      document.documentElement.classList.add(platform);
+      answer({ active: null, paired: null }, async () => ({ status: 200 }));
+      render(
+        <KleioGate>
+          <p>the app</p>
+        </KleioGate>,
+      );
+      // No click: the pairing window is there with the card behind it.
+      expect(await screen.findByRole("dialog", { name: "Pair" })).toBeDefined();
+      expect(
+        screen.getByText(
+          "Kleio runs on your host. Pair this computer once and Kleio opens straight into your conversations, specialists and apps.",
+        ),
+      ).toBeDefined();
+      expect(screen.queryByText(/this Mac/)).toBeNull();
+      expect(screen.queryByText("the app")).toBeNull();
+      // Nothing to choose, and nothing asked about the kind of computer.
+      expect(screen.queryByRole("region", { name: "Where Kleio lives" })).toBeNull();
+      expect(invokeMock.mock.calls.map(([cmd]) => cmd)).not.toContain("kleio_this_mac_kind");
+      expect(invokeMock.mock.calls.map(([cmd]) => cmd)).not.toContain("kleio_host_update");
+
+      // Closed, it stays closed, and the card's button opens it again.
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(await screen.findByText("Connect to your host")).toBeDefined();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Pair with your host" }));
+      expect(screen.getByRole("dialog", { name: "Pair" })).toBeDefined();
+    });
+  }
+
+  it("doesn't open it for a pairing that isn't switched on yet, or once paired", async () => {
+    document.documentElement.classList.add("platform-windows");
+    answer({ active: null, paired: { ...ACTIVE, pairedAt: "x" } }, async () => ({ status: 200 }));
+    render(
+      <KleioGate>
+        <p>the app</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByRole("button", { name: "Finish connecting" })).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    cleanup();
+    answer({ active: ACTIVE, paired: null }, async () => ({ status: 200 }));
+    render(
+      <KleioGate>
+        <p>the app</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByText("the app")).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says this computer when its host can't be reached", async () => {
+    document.documentElement.classList.add("platform-linux");
+    answer({ active: ACTIVE, paired: null }, async () => {
+      throw new Error("offline");
+    });
+    render(
+      <KleioGate>
+        <p>the app</p>
+      </KleioGate>,
+    );
+    expect(await screen.findByText("Can't reach your host")).toBeDefined();
+    expect(
+      screen.getByText(
+        "Make sure Tailscale is on, on this computer and on the host, and that it is awake.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

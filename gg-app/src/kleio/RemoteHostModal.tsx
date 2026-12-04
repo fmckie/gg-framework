@@ -29,6 +29,7 @@ import { theme } from "../theme";
 import { kleioLink, useKleioLink, type TicketCheck } from "./kleioLink";
 import { LinkConfirm, takesPairingText, TicketPaste, TicketScan } from "./LinkPairing";
 import { ForgetHost } from "./ForgetHost";
+import { isThisMac } from "./host-name";
 import { type OfferEnd, PairingOffer, useWithdrawOnClose, withdrawOffer } from "./PairingOffer";
 import { readTicket } from "./pairTicket";
 import { relTime } from "./relTime";
@@ -275,7 +276,7 @@ function PairedPanel({
         <dt>Status</dt>
         <dd>{active ? "Connected — sessions run on the host" : "Not active until restart"}</dd>
       </dl>
-      <ForgetHost onForgot={onForgot} />
+      <ForgetHost onForgot={onForgot} onThisMac={isThisMac(paired.host)} />
     </>
   );
 }

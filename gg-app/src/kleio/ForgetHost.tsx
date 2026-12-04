@@ -2,11 +2,15 @@
 // the ⌘⇧K pane (RemoteHostModal.tsx), so both ask the same way. Forgetting
 // asks the host to remove this device first (`kleio_forget`), then forgets
 // the pairing here whatever the host said, and a toast says what that was.
-// Here, it takes effect on the next launch.
+// Here, it takes effect on the next launch. A host on this same Mac has
+// nothing left to show once it's forgotten, so the app reopens by itself, at
+// the choice of where Kleio lives.
 
+import { relaunch } from "@tauri-apps/plugin-process";
 import { useCallback, useState } from "react";
 import { isPhone } from "../platform";
 import { toast, type ToastTone } from "../toast";
+import { isThisMac } from "./host-name";
 import { explainError, kleio, type Forgot } from "./useKleioRemote";
 
 /** This device, in the words shown. */
@@ -14,8 +18,10 @@ function device(): string {
   return isPhone() ? "iPhone" : "Mac";
 }
 
-/** What forgetting does, said on the confirm step. */
-export function forgetHint(): string {
+/** What forgetting does, said on the confirm step. `onThisMac`: the host is on this same Mac. */
+export function forgetHint(onThisMac = false): string {
+  if (onThisMac)
+    return "Kleio forgets its host on this Mac, then reopens so you can choose where it lives. The host stays on this Mac, with everything on it.";
   const d = device();
   const asks = `Kleio asks the host to remove this ${d}, then forgets the host here.`;
   const unreached = `If the host can't be reached, it's forgotten here only, and the host lists this ${d} until an admin revokes it.`;
@@ -28,11 +34,16 @@ export function forgetHint(): string {
  *  it stays until dismissed, as the host still lists this device. */
 export function forgotWords(
   forgot: Forgot,
+  onThisMac = false,
 ): { message: string; tone: ToastTone; sticky: boolean } | null {
   const d = device();
   switch (forgot.onHost) {
     case "removed":
-      return { message: `The host removed this ${d}.`, tone: "success", sticky: false };
+      return {
+        message: onThisMac ? "Forgot Kleio's host on this Mac." : `The host removed this ${d}.`,
+        tone: "success",
+        sticky: false,
+      };
     case "refused":
       return {
         message: `Forgot the host here. The host turned this ${d}'s token away (HTTP 401), so it may have been revoked already. If the host still lists this ${d}, an admin can revoke it.`,
@@ -56,10 +67,23 @@ export function forgotWords(
  * toast what that was, then `onForgot`. Throws when it couldn't forget here.
  */
 export async function forgetHost(onForgot: () => Promise<void>): Promise<void> {
-  const words = forgotWords(await kleio.forget());
+  const onThisMac = await pairedWithThisMac();
+  const words = forgotWords(await kleio.forget(), onThisMac);
   if (words?.sticky) toast(words.message, words.tone, 0);
   else if (words) toast(words.message, words.tone);
   await onForgot();
+  // Unless there's a warning to read first. If it can't reopen, the page offers Restart now.
+  if (onThisMac && !words?.sticky) await relaunch().catch(() => {});
+}
+
+/** Whether the pairing about to be forgotten is with the host on this same Mac. */
+async function pairedWithThisMac(): Promise<boolean> {
+  try {
+    const status = await kleio.status();
+    return isThisMac(status.paired?.host ?? status.active?.host);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -68,9 +92,12 @@ export async function forgetHost(onForgot: () => Promise<void>): Promise<void> {
  */
 export function ForgetHost({
   compact = false,
+  onThisMac = false,
   onForgot,
 }: {
   compact?: boolean;
+  /** The host is on this same Mac: the confirm says the app reopens. */
+  onThisMac?: boolean;
   onForgot: () => Promise<void>;
 }): React.ReactElement {
   const [confirm, setConfirm] = useState(false);
@@ -102,7 +129,7 @@ export function ForgetHost({
         {confirm ? (
           <>
             <span className={compact ? "conn-forget-hint" : "modal-hint kleio-inline-hint"}>
-              {forgetHint()}
+              {forgetHint(onThisMac)}
             </span>
             <button
               type="button"

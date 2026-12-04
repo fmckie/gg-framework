@@ -2,7 +2,13 @@
 // Overview's moments: the welcome, a step done, the finish. Fake timers throughout.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
-import { authStatusWithError, getLocalModels, listMcpServers, listMemories } from "../agent";
+import {
+  authStatusWithError,
+  getLocalModels,
+  listMcpServers,
+  listMemories,
+  waitForReady,
+} from "../agent";
 import { askHostKind, rememberedHostKind, useHostReach, useHostReachWords } from "./hostReach";
 import {
   getDictationSetup,
@@ -24,6 +30,7 @@ vi.mock("../agent", () => ({
   getLocalModels: vi.fn(),
   listMcpServers: vi.fn(),
   listMemories: vi.fn(),
+  waitForReady: vi.fn(),
 }));
 vi.mock("./hostReach", () => ({
   useHostReach: vi.fn(),
@@ -164,6 +171,7 @@ beforeEach(() => {
   forgetSeen();
   vi.spyOn(Date.prototype, "getHours").mockReturnValue(20);
   vi.mocked(useHostReach).mockReturnValue("connected");
+  vi.mocked(waitForReady).mockResolvedValue(undefined);
   vi.mocked(useHostReachWords).mockReturnValue(null);
   vi.mocked(askHostKind).mockResolvedValue(null);
   vi.mocked(rememberedHostKind).mockReturnValue(null);

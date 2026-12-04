@@ -7,6 +7,7 @@ import { useEffect, useRef } from "react";
 import { Badge } from "../Badge";
 import { theme } from "../theme";
 import { SettingsCard } from "../settings-section";
+import { atStart } from "./host-name";
 import type { HostKind } from "./kleioApi";
 import { StepBadge } from "./StepBadge";
 
@@ -72,9 +73,9 @@ function alwaysOnWords(
     state === "checking"
       ? `Checking whether ${name} stays on\u2026`
       : state === "yes"
-        ? `Yes. ${name} stays on, so Kleio can answer any time.`
+        ? `Yes. ${atStart(name)} stays on, so Kleio can answer any time.`
         : state === "may_sleep"
-          ? `${name === "your host" ? "Your host" : name} may fall asleep.${steps.length > 0 ? ` To keep it on, do this on ${name} itself:` : ""}`
+          ? `${atStart(name)} may fall asleep.${steps.length > 0 ? ` To keep it on, do this on ${name} itself:` : ""}`
           : state === "laptop"
             ? `Kleio works while ${name} is open and awake.`
             : `Couldn't check whether ${name} stays on.`;

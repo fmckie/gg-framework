@@ -13,7 +13,13 @@ import { QrCodeIcon, XIcon } from "@phosphor-icons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isPhone } from "../platform";
-import { kleioLink, type LinkStatus, type PairStage, type TicketCheck } from "./kleioLink";
+import {
+  kleioLink,
+  pairingNetworkFailure,
+  type LinkStatus,
+  type PairStage,
+  type TicketCheck,
+} from "./kleioLink";
 import { cancelScan, usePairingScan } from "./qrScan";
 import { explainError } from "./useKleioRemote";
 
@@ -224,11 +230,6 @@ export function LinkConfirm({
 
   const pair = useCallback(async () => {
     setError(null);
-    // With no network at all, nothing would answer: say so, not why a dial failed.
-    if (!navigator.onLine) {
-      setError(pairingOffline(device));
-      return;
-    }
     cancelled.current = false;
     setBusy(true);
     setStage("relay");
@@ -246,8 +247,10 @@ export function LinkConfirm({
         onBack();
         return;
       }
-      // Gone offline on the way: that's why it failed, whatever the link saw.
-      setError(navigator.onLine ? explainError(e) : pairingOffline(device));
+      // Offline only if the link couldn't get through too: navigator.onLine can be stuck false.
+      setError(
+        !navigator.onLine && pairingNetworkFailure(e) ? pairingOffline(device) : explainError(e),
+      );
     } finally {
       setBusy(false);
       setCancelling(false);

@@ -5,6 +5,7 @@
 // (kleio_link_status), and the gate, the home screen and Setup use its words.
 // Pure, so every case is tested without a network.
 
+import { atStart, THIS_MAC } from "./host-name";
 import type { HostHealth, HostKind } from "./kleioApi";
 import type { LinkRelayName, LinkStatus } from "./kleioLink";
 import { relTime } from "./relTime";
@@ -421,6 +422,8 @@ export interface LinkDiagnosisInput {
   device: "Mac" | "iPhone";
   /** Whether this device has any network at all (`navigator.onLine`). */
   online: boolean;
+  /** Forget host was used in this launch, which still reaches the host until it restarts. */
+  forgotten?: boolean;
 }
 
 /** Restarts Kleio's link on a Mac host (install-mini.sh's third job). */
@@ -574,13 +577,34 @@ export function diagnoseLink(input: LinkDiagnosisInput, now: number = Date.now()
   const checkAgain: FixStep = { text: `Then ${press} Check again.` };
   const down = { checks, tone: "bad" as const };
 
+  // The host on this same Mac: "this Mac" can't stand for both ends of a sentence.
+  const onThisMac = hostLabel === THIS_MAC;
+
+  // Forgotten here: the host turning this device away is what was asked for.
+  if (input.forgotten) {
+    return {
+      ...down,
+      badge: "Forgotten",
+      headline: onThisMac ? "You forgot Kleio's host on this Mac" : `You forgot ${hostLabel}`,
+      detail:
+        device === "iPhone"
+          ? "Close Kleio and open it again to finish."
+          : "Restart Kleio to finish.",
+      fix: [],
+    };
+  }
+
   // Turned away: nothing else matters until it pairs again.
   if (link.refusal === "revoked") {
     return {
       ...down,
       badge: "Removed",
-      headline: `${hostLabel} removed this ${device}`,
-      detail: `This ${device} was revoked on ${hostLabel}, so ${hostLabel} turns it away. Pair it again to use Kleio here.`,
+      headline: onThisMac
+        ? `Kleio's host removed this ${device}`
+        : `${atStart(hostLabel)} removed this ${device}`,
+      detail: onThisMac
+        ? `This ${device} was revoked on its own host, so the host turns it away. Pair it again to use Kleio here.`
+        : `This ${device} was revoked on ${hostLabel}, so ${hostLabel} turns it away. Pair it again to use Kleio here.`,
       fix: pairAgain(hostLabel, device),
     };
   }
@@ -588,7 +612,9 @@ export function diagnoseLink(input: LinkDiagnosisInput, now: number = Date.now()
     return {
       ...down,
       badge: "Not paired",
-      headline: `${hostLabel} doesn't know this ${device}`,
+      headline: onThisMac
+        ? `Kleio's host doesn't know this ${device}`
+        : `${atStart(hostLabel)} doesn't know this ${device}`,
       detail: "It may have been set up again. Pair it again.",
       fix: pairAgain(hostLabel, device),
     };
@@ -612,7 +638,7 @@ export function diagnoseLink(input: LinkDiagnosisInput, now: number = Date.now()
         tone: "warn",
         badge: "Restarting",
         headline: `Kleio is restarting on ${hostLabel}`,
-        detail: `${hostLabel} is answering, but Kleio there is partway through a restart. It's usually back within a minute.`,
+        detail: `${atStart(hostLabel)} is answering, but Kleio there is partway through a restart. It's usually back within a minute.`,
         fix: [
           { text: `Wait a minute, then ${press} Check again.` },
           ...restartEngine(host, hostLabel).map((step, i) =>
@@ -627,7 +653,7 @@ export function diagnoseLink(input: LinkDiagnosisInput, now: number = Date.now()
       ...down,
       badge: "Kleio stopped",
       headline: `Kleio has stopped on ${hostLabel}`,
-      detail: `${hostLabel} is on and reachable, but Kleio's engine isn't running on it, so chats and specialists can't answer.`,
+      detail: `${atStart(hostLabel)} is on and reachable, but Kleio's engine isn't running on it, so chats and specialists can't answer.`,
       fix: [...restartEngine(host, hostLabel), checkAgain],
     };
   }
@@ -656,7 +682,7 @@ export function diagnoseLink(input: LinkDiagnosisInput, now: number = Date.now()
       ...down,
       badge: "Kleio stopped",
       headline: `Kleio on ${hostLabel} isn't running`,
-      detail: `${hostLabel} is online and its link answered, but Kleio itself didn't.`,
+      detail: `${atStart(hostLabel)} is online and its link answered, but Kleio itself didn't.`,
       fix: [...restartHost(host, hostLabel), checkAgain],
     };
   }
@@ -680,7 +706,7 @@ export function diagnoseLink(input: LinkDiagnosisInput, now: number = Date.now()
         }
       : {
           badge: "Asleep or offline",
-          headline: `${hostLabel} is asleep or offline`,
+          headline: `${atStart(hostLabel)} is asleep or offline`,
           detail: `${last}${kind}`,
         };
     return {
@@ -780,7 +806,11 @@ function connectedOverLink(
   { link, hostLabel, device }: LinkDiagnosisInput,
   checks: CheckLine[],
 ): Diagnosis {
-  const keepsGoing = `Chats, specialists and code run on ${hostLabel}, so they keep going when this ${device} sleeps.`;
+  // On this same Mac nothing keeps going while it sleeps, and there are no two ends to name.
+  const onThisMac = hostLabel === THIS_MAC;
+  const keepsGoing = onThisMac
+    ? `Chats, specialists and code run here, so they stop while this ${device} sleeps.`
+    : `Chats, specialists and code run on ${hostLabel}, so they keep going when this ${device} sleeps.`;
   if (link.rateLimited) {
     return {
       checks,
@@ -796,7 +826,9 @@ function connectedOverLink(
   const own = relayHost(link.pathAddr);
   const path =
     link.path === "direct"
-      ? `Direct: this ${device} and ${hostLabel} reach each other without a relay.`
+      ? onThisMac
+        ? `Kleio's host is on this ${device} too, so nothing goes through a relay.`
+        : `Direct: this ${device} and ${hostLabel} reach each other without a relay.`
       : link.pathN0
         ? "Through the relay. n0's public relay is shared and rate-limited, so big files are slower."
         : link.path === "relay"

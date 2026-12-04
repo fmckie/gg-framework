@@ -3,7 +3,9 @@
 //! the test process, and a phone in it. kleio-host makes the pairing code
 //! and the ticket; the phone pairs through the relay once an admin allows it
 //! by its device code, uses its device token over the link, and is cut off
-//! when an admin revokes it. A phone an admin denies gets nothing.
+//! when an admin revokes it. A phone an admin denies gets nothing. And the
+//! Mac app pairs itself as admin with a code kleio-host's own command makes
+//! for its key, with nobody asked, while any other key is turned away.
 //!
 //! Ignored unless asked for, since it needs Node and kleio-host's build. CI
 //! runs it on every OS:
@@ -223,65 +225,76 @@ async fn shown_code(stages: &mut mpsc::UnboundedReceiver<PairStage>) -> Option<S
     None
 }
 
+/// kleio-host set up in `tmp` with `relay` as its list, and running, with
+/// kleio-link-host beside it through the relay alone, once both are on the
+/// relay: kleio-host, both programs, kleio-link-host's log and its state.
+async fn start_host(
+    tmp: &TempDir,
+    relay: &TestRelay,
+) -> (KleioHost, Running, Running, PathBuf, Value) {
+    let kleio = KleioHost {
+        cli: kleio_host_cli(),
+        home: tmp.path().join("host"),
+        user_home: tmp.path().join("home"),
+        api: free_port(),
+        link: free_port(),
+        preview: free_port(),
+    };
+    fs::create_dir_all(&kleio.user_home).expect("made");
+
+    // kleio-host set up, with the test's relay as its list, and running.
+    let init = kleio
+        .command(&["init"])
+        .output()
+        .expect("kleio-host init runs");
+    assert!(
+        init.status.success(),
+        "kleio-host init failed:\n{}{}",
+        String::from_utf8_lossy(&init.stdout),
+        String::from_utf8_lossy(&init.stderr)
+    );
+    fs::create_dir_all(kleio.home.join("link")).expect("made");
+    let relays = json!({"version": 1, "listVersion": 1, "relays": [relay.url.as_str()]});
+    fs::write(kleio.home.join("link/config.json"), relays.to_string()).expect("written");
+    let kleio_host = Running::start(
+        "kleio-host serve",
+        &mut kleio.command(&["serve"]),
+        tmp.path().join("kleio-host.log"),
+    );
+    wait_for_api(kleio.api).await;
+
+    // kleio-link-host beside it, through the relay alone.
+    let pem = tmp.path().join("relay.pem");
+    fs::write(&pem, relay.pem()).expect("written");
+    let mut link_host = Command::new(env!("CARGO_BIN_EXE_kleio-link-host"));
+    // Its own log levels: the test waits for a line it logs at info.
+    link_host
+        .env_remove("RUST_LOG")
+        .arg("serve")
+        .arg("--state-dir")
+        .arg(&kleio.home)
+        .arg("--upstream")
+        .arg(format!("127.0.0.1:{}", kleio.link))
+        .arg("--relay-ca")
+        .arg(&pem)
+        .arg("--relay-only");
+    let link_log = tmp.path().join("kleio-link-host.log");
+    let link_host = Running::start("kleio-link-host serve", &mut link_host, link_log.clone());
+    let state_path = kleio.home.join("link/state.json");
+    let on_relay = |state: &Value| {
+        state["relay"] == relay.url.as_str() && state["pairRelay"] == relay.url.as_str()
+    };
+    let state = until(|| read_json(&state_path).filter(on_relay)).await;
+    (kleio, kleio_host, link_host, link_log, state)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs Node and kleio-host's build (pnpm --filter @kleio/host build); CI runs it"]
 async fn a_phone_pairs_uses_and_loses_the_link_through_kleio_host() {
     within(Duration::from_secs(120), async {
         let tmp = TempDir::new("end-to-end");
         let relay = TestRelay::start().await;
-        let kleio = KleioHost {
-            cli: kleio_host_cli(),
-            home: tmp.path().join("host"),
-            user_home: tmp.path().join("home"),
-            api: free_port(),
-            link: free_port(),
-            preview: free_port(),
-        };
-        fs::create_dir_all(&kleio.user_home).expect("made");
-
-        // kleio-host set up, with the test's relay as its list, and running.
-        let init = kleio
-            .command(&["init"])
-            .output()
-            .expect("kleio-host init runs");
-        assert!(
-            init.status.success(),
-            "kleio-host init failed:\n{}{}",
-            String::from_utf8_lossy(&init.stdout),
-            String::from_utf8_lossy(&init.stderr)
-        );
-        fs::create_dir_all(kleio.home.join("link")).expect("made");
-        let relays = json!({"version": 1, "listVersion": 1, "relays": [relay.url.as_str()]});
-        fs::write(kleio.home.join("link/config.json"), relays.to_string()).expect("written");
-        let _kleio_host = Running::start(
-            "kleio-host serve",
-            &mut kleio.command(&["serve"]),
-            tmp.path().join("kleio-host.log"),
-        );
-        wait_for_api(kleio.api).await;
-
-        // kleio-link-host beside it, through the relay alone.
-        let pem = tmp.path().join("relay.pem");
-        fs::write(&pem, relay.pem()).expect("written");
-        let mut link_host = Command::new(env!("CARGO_BIN_EXE_kleio-link-host"));
-        // Its own log levels: the test waits for a line it logs at info.
-        link_host
-            .env_remove("RUST_LOG")
-            .arg("serve")
-            .arg("--state-dir")
-            .arg(&kleio.home)
-            .arg("--upstream")
-            .arg(format!("127.0.0.1:{}", kleio.link))
-            .arg("--relay-ca")
-            .arg(&pem)
-            .arg("--relay-only");
-        let link_log = tmp.path().join("kleio-link-host.log");
-        let _link_host = Running::start("kleio-link-host serve", &mut link_host, link_log.clone());
-        let state_path = kleio.home.join("link/state.json");
-        let on_relay = |state: &Value| {
-            state["relay"] == relay.url.as_str() && state["pairRelay"] == relay.url.as_str()
-        };
-        let state = until(|| read_json(&state_path).filter(on_relay)).await;
+        let (kleio, _kleio_host, _link_host, link_log, state) = start_host(&tmp, &relay).await;
 
         // An admin asks for a pairing code, as "Pair a device" does.
         let admin = fs::read_to_string(kleio.home.join("secure/admin.token"))
@@ -416,6 +429,132 @@ async fn a_phone_pairs_uses_and_loses_the_link_through_kleio_host() {
         assert_eq!((status, &offer["active"]), (200, &json!(false)));
         let denied = phone(key, Route::from_ticket(&ticket), &options).await;
         refused_before_handshake(&denied).await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Node and kleio-host's build (pnpm --filter @kleio/host build); CI runs it"]
+async fn the_mac_app_pairs_itself_as_admin_with_a_code_for_its_own_key() {
+    within(Duration::from_secs(120), async {
+        let tmp = TempDir::new("end-to-end-this-mac");
+        let relay = TestRelay::start().await;
+        let (kleio, _kleio_host, _link_host, _link_log, state) = start_host(&tmp, &relay).await;
+
+        // The app makes its key, then asks kleio-host's own command for an
+        // admin code for that key, as `kleio_this_mac_pair` does. The command
+        // reads the admin token itself. (Its line carries the code: nothing
+        // here prints it.)
+        let key = SecretKey::generate();
+        let for_key = key.public().to_string();
+        let out = kleio
+            .command(&["pair", "--admin", "--for-key", &for_key, "--json"])
+            .output()
+            .expect("kleio-host pair runs");
+        assert!(
+            out.status.success(),
+            "kleio-host pair failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout).expect("text");
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(lines.len(), 1, "one JSON line");
+        let line: Value = serde_json::from_str(lines[0]).expect("a JSON line");
+        let fields = line.as_object().expect("an object");
+        assert_eq!(fields.len(), 2, "only the ticket and when it runs out");
+        assert!(line["expiresAt"].is_u64());
+        let ticket: Ticket = line["ticket"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no ticket: {}", line["ticketError"]))
+            .parse()
+            .expect("a ticket the app reads");
+        assert_eq!(
+            Some(ticket.key().to_string().as_str()),
+            state["key"].as_str()
+        );
+
+        // Another key with the code is turned away, and never pairs.
+        let options = relay_only(&[&relay]);
+        let probe = HttpsProbe::new(&options.trust).expect("a probe");
+        let stranger_key = SecretKey::generate();
+        let stranger = pair(
+            stranger_key.clone(),
+            &ticket,
+            "Someone else's phone",
+            &options,
+            &probe,
+            |_| {},
+        )
+        .await;
+        assert_eq!(stranger.map(|_| ()), Err(PairError::Claimed));
+
+        // The app's key pairs at once, as admin: it never waits for an Allow,
+        // and nobody decides.
+        let (told, mut stages) = mpsc::unbounded_channel();
+        let paired = pair(
+            key.clone(),
+            &ticket,
+            "This Mac",
+            &options,
+            &probe,
+            move |stage| {
+                let _ = told.send(stage);
+            },
+        )
+        .await;
+        let payload = paired.expect("pairs with nobody asked");
+        let mut seen = Vec::new();
+        while let Ok(stage) = stages.try_recv() {
+            seen.push(stage);
+        }
+        assert!(
+            !seen
+                .iter()
+                .any(|stage| matches!(stage, PairStage::Waiting { .. })),
+            "it waited for an Allow: {seen:?}"
+        );
+        assert!(
+            payload["controlCredential"].is_string(),
+            "an admin's control credential"
+        );
+        let token = payload["token"].as_str().expect("a device token");
+        let device = payload["deviceId"].as_str().expect("a device");
+
+        // An admin sees it paired, as admin, bound to its key, with no
+        // device left waiting on the code.
+        let admin = fs::read_to_string(kleio.home.join("secure/admin.token"))
+            .expect("init made the admin token");
+        let admin = admin.trim();
+        let (status, offer) = call(kleio.api, "GET", "/kleio/pair", Some(admin)).await;
+        assert_eq!(status, 200);
+        assert_eq!(offer["redeemed"], true);
+        assert!(offer["claim"].is_null(), "{}", offer["claim"]);
+        let (status, devices) = call(kleio.api, "GET", "/kleio/devices", Some(admin)).await;
+        assert_eq!(status, 200);
+        let listed = devices["devices"]
+            .as_array()
+            .and_then(|all| all.iter().find(|d| d["deviceId"] == device))
+            .expect("listed");
+        assert_eq!(listed["admin"], true);
+        assert_eq!(listed["label"], "This Mac");
+        assert_eq!(listed["linkKey"], for_key.as_str());
+
+        // Its token works over the link; the other key gets no further than
+        // kleio-link-host.
+        let link = phone(key, Route::from_ticket(&ticket), &options).await;
+        let answer = get(&link, "/kleio/link", Some(token))
+            .await
+            .expect("an answer");
+        assert_eq!(status_and_body(&answer).0, 200);
+        let stranger = phone(stranger_key, Route::from_ticket(&ticket), &options).await;
+        refused_before_handshake(&stranger).await;
+
+        // kleio-host's log names the admin who made the code as who allowed it.
+        let host_log = tmp.path().join("kleio-host.log");
+        logged(&host_log, "This Mac paired over the link").await;
+        let text = fs::read_to_string(&host_log).expect("its log");
+        assert!(text.contains("admin=true, allowed by "), "who allowed it");
+        assert!(!text.contains("allowed by nobody"));
     })
     .await;
 }

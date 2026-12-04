@@ -247,6 +247,8 @@ fn from_store() -> Option<Remote> {
 pub struct RemoteStatus {
     pub active: Option<ActiveRemote>,
     pub paired: Option<store::HostRecord>,
+    /// The `host` of the host on this Mac, so the app can call it "this Mac".
+    pub this_mac_host: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -270,6 +272,10 @@ pub fn kleio_remote_status() -> RemoteStatus {
             admin: r.admin,
         }),
         paired: paired_now(&crate::home_dir()),
+        #[cfg(target_os = "macos")]
+        this_mac_host: host_install::this_mac_host(&crate::home_dir()),
+        #[cfg(not(target_os = "macos"))]
+        this_mac_host: None,
     }
 }
 

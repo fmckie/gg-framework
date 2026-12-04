@@ -7,6 +7,9 @@
 //   kleio-host pair [--admin] [--label]  mint a pair code: the code, its QR code and pairing text;
 //                                        then, in a terminal, ask to allow the device that brings
 //                                        it over the link
+//   kleio-host pair [--admin] --for-key <link key> --json
+//                                        a code only that device may use, with no Allow asked:
+//                                        one JSON line, {ticket, expiresAt} or {ticketError}
 //   kleio-host devices                   list devices, with each link key's prefix and last path
 //   kleio-host revoke <deviceId|key>     revoke a device, by ID or a prefix of its link key
 //   kleio-host status                    health, and the link's
@@ -51,6 +54,8 @@ import {
   NO_TERMINAL_LINES,
   noTicketText,
   PAIR_WATCH_INTERVAL_MS,
+  pairForKeyArgs,
+  pairForKeyLine,
   pairWatch,
   revokeTarget,
   stillAsks,
@@ -532,6 +537,19 @@ async function main(): Promise<void> {
     case "serve":
       return serve(p, lock);
     case "pair": {
+      // The Mac app pairing itself with the host it installed: its key, no Allow.
+      const forKey = pairForKeyArgs(process.argv.slice(3));
+      if (forKey !== null) {
+        if (!forKey.ok) throw new Error(forKey.error);
+        const { admin, forKey: key } = forKey.value;
+        const line = pairForKeyLine(
+          key,
+          await adminCall(p, "POST", "/kleio/pair/offer", { admin, forKey: key }),
+        );
+        if (!line.ok) throw new Error(line.error);
+        process.stdout.write(`${line.value}\n`);
+        return;
+      }
       const r = await adminCall(p, "POST", "/kleio/pair/offer", { admin: flag("--admin") });
       if (r.status !== 200) throw new Error(`pair failed: ${r.status} ${JSON.stringify(r.body)}`);
       const b = r.body as {
